@@ -1241,7 +1241,8 @@ a {
   flex: 1;
   min-width: 0;
   font-family: inherit;
-  font-size: 13px;
+  /* 16px 미만이면 iOS에서 포커스 시 화면이 확대되므로 16px 유지 */
+  font-size: 16px;
   color: var(--ink-soft);
   background: var(--surface-2);
   border: 1px solid var(--line);
