@@ -23,6 +23,10 @@ export const localStorageAdapter: StorageAdapter = {
   async save(data: AppData): Promise<void> {
     localStorage.setItem(KEY, JSON.stringify(data));
   },
+
+  async clear(): Promise<void> {
+    localStorage.removeItem(KEY);
+  },
 };
 
 export const STORAGE_KEY = KEY;

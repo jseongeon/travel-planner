@@ -5,3 +5,6 @@ dev-dist
 *.tsbuildinfo
 .DS_Store
 npm-debug.log*
+
+# OMC 작업 아티팩트
+.omc/

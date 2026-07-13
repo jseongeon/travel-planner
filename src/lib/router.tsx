@@ -6,6 +6,7 @@ export type TripTab = (typeof TRIP_TABS)[number];
 export type Route =
   | { name: 'home' }
   | { name: 'trip'; tripId: string; tab: TripTab }
+  | { name: 'join'; tripId: string }
   | { name: 'settings' };
 
 export function parseHash(hash: string): Route {
@@ -17,6 +18,7 @@ export function parseHash(hash: string): Route {
     const tab = TRIP_TABS.includes(parts[2] as TripTab) ? (parts[2] as TripTab) : 'schedule';
     return { name: 'trip', tripId: parts[1], tab };
   }
+  if (parts[0] === 'join' && parts[1]) return { name: 'join', tripId: parts[1] };
   if (parts[0] === 'settings') return { name: 'settings' };
   return { name: 'home' };
 }
