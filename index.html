@@ -698,9 +698,9 @@
                 <i data-lucide="user-plus" class="w-3.5 h-3.5"></i>
                 <span class="hidden sm:inline">친구 초대</span>
               </button>
-              <button type="button" data-action="copy-summary" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition">
+              <button type="button" data-action="open-share" aria-label="여행 공유" title="여행 공유" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition">
                 <i data-lucide="share-2" class="w-3.5 h-3.5"></i>
-                <span class="hidden md:inline">일정 복사</span>
+                <span class="hidden md:inline">공유</span>
               </button>
               <button type="button" data-action="open-settings" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 transition" title="여행 설정">
                 <i data-lucide="settings" class="w-3.5 h-3.5"></i>
@@ -1713,6 +1713,39 @@
       `);
     }
 
+    function openShareModal() {
+      const trip = getActiveTrip();
+      if (!trip) return;
+      const optionClass = 'w-full flex items-center gap-3 p-3.5 rounded-xl border border-slate-200 hover:border-blue-400 hover:bg-blue-50 text-left transition';
+      openModal(`
+        <div class="p-5">
+          <div class="flex items-center justify-between mb-4">
+            <div>
+              <h3 class="font-bold text-lg text-slate-900">여행 공유하기</h3>
+              <p class="text-xs text-slate-500 mt-0.5">${escapeHtml(trip.title)}</p>
+            </div>
+            <button type="button" data-action="close-modal" aria-label="닫기" class="p-1 text-slate-400 hover:text-slate-700"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <div class="space-y-2">
+            <button type="button" data-action="copy-invite-link" data-url="${escapeHtml(buildShareUrl(trip))}" data-title="${escapeHtml(trip.title)}" class="${optionClass}">
+              <i data-lucide="link" class="w-5 h-5 text-blue-600 shrink-0"></i>
+              <span>
+                <span class="block text-sm font-bold text-slate-900">링크 복사</span>
+                <span class="block text-xs text-slate-500 mt-0.5">${fbConnected ? '친구가 링크로 들어와 함께 보고 수정해요' : '지금은 동기화가 끊겨 있어 친구 화면에 여행이 안 보일 수 있어요'}</span>
+              </span>
+            </button>
+            <button type="button" data-action="copy-summary" class="${optionClass}">
+              <i data-lucide="clipboard-list" class="w-5 h-5 text-blue-600 shrink-0"></i>
+              <span>
+                <span class="block text-sm font-bold text-slate-900">일정 내용 복사</span>
+                <span class="block text-xs text-slate-500 mt-0.5">날짜별 일정을 글로 복사해 단톡방에 붙여넣어요</span>
+              </span>
+            </button>
+          </div>
+        </div>
+      `);
+    }
+
     function openSettingsModal() {
       const trip = getActiveTrip();
       if (!trip) return;
@@ -2127,6 +2160,8 @@
         renderAll(false);
       } else if (action === 'open-settings') {
         openSettingsModal();
+      } else if (action === 'open-share') {
+        openShareModal();
       } else if (action === 'copy-summary' && trip) {
         copyText(buildSummaryText(trip), '전체 여행 일정을 복사했어요! 단톡방에 공유해 보세요.');
       } else if (action === 'remove-member') {
@@ -2456,6 +2491,8 @@
 
     // ==================== BOOTSTRAP ====================
     (function bootstrap() {
+      // localStorage에 남은 이전 방문의 처리 표시를 지워야 새 초대 링크가 열린다
+      state._handledDeepLink = false;
       const urlTripId = getUrlTripParam();
       if (urlTripId && state.trips.some(t => t.id === urlTripId)) {
         state.activeTripId = urlTripId;
