@@ -33,32 +33,8 @@ npm run icons    # public/icons 재생성
    - **이메일/비밀번호**
    - **Google**
 3. **빌드 → Firestore Database → 데이터베이스 만들기** (프로덕션 모드, 리전은 `asia-northeast3`(서울) 권장).
-4. **Firestore → 규칙** 탭에 아래 규칙을 붙여넣고 게시 — 여행은 멤버만 읽고 쓰며, 초대 링크로
-   본인만 멤버에 추가할 수 있게 잠급니다:
-
-   ```
-   rules_version = '2';
-   service cloud.firestore {
-     match /databases/{database}/documents {
-       match /trips/{tripId} {
-         allow read: if request.auth != null && request.auth.uid in resource.data.memberUids;
-         allow create: if request.auth != null
-           && request.auth.uid == request.resource.data.ownerUid
-           && request.auth.uid in request.resource.data.memberUids;
-         allow update: if request.auth != null && (
-           request.auth.uid in resource.data.memberUids
-           || (
-             !(request.auth.uid in resource.data.memberUids)
-             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
-             && request.resource.data.memberUids.hasAll(resource.data.memberUids)
-             && request.resource.data.memberUids.hasOnly(resource.data.memberUids.concat([request.auth.uid]))
-           )
-         );
-         allow delete: if request.auth != null && request.auth.uid == resource.data.ownerUid;
-       }
-     }
-   }
-   ```
+4. **Firestore → 규칙** 탭에 [`firestore.rules`](firestore.rules) 내용을 붙여넣고 게시 — 초대 링크를 아는
+   사람만 그 여행을 보고 고칠 수 있고, 전체 여행 목록은 조회할 수 없습니다.
 
 5. **프로젝트 설정(⚙️) → 내 앱 → 웹 앱(</>) 추가** → 표시되는 `firebaseConfig` 값을
    `src/firebase/firebaseConfig.ts`에 붙여넣기. (이 값들은 공개돼도 안전하며 커밋해도 됩니다.
@@ -70,6 +46,20 @@ npm run icons    # public/icons 재생성
 
 > 기존에 브라우저(localStorage)에 저장돼 있던 일정은 그 기기에서 **처음 로그인할 때 계정으로
 > 자동 이전**됩니다.
+
+## 앱 (Expo)
+
+`mobile/`에 아이폰·안드로이드 앱이 있습니다. 웹과 같은 Firestore 데이터를 쓰고, 친구 초대는 초대 코드로 합니다.
+
+```bash
+cd mobile
+npm install
+npm run check                                   # 타입·계산 로직 점검
+npx expo login                                  # 휴대폰의 Expo Go와 같은 계정
+npx expo start                                  # QR을 휴대폰으로 스캔
+npx eas-cli build -p android --profile preview  # 안드로이드 설치 파일(APK) 링크
+npx testflight                                  # 아이폰 TestFlight (유료 Apple Developer 계정 필요)
+```
 
 ## 배포
 
