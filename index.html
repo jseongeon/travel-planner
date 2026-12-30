@@ -108,7 +108,7 @@
     let fbDb = null;
     let fbConnected = false;
     let fbStatusText = '로컬 모드';
-    let fbUnsubTrips = null;
+    const fbTripUnsubs = {}; // tripId -> 구독 해제 함수
 
     function uid(prefix) {
       return prefix + '_' + Math.random().toString(36).slice(2, 9);
@@ -127,7 +127,8 @@
       const inviteCode = 'TRIP-' + Math.random().toString(36).slice(2, 6).toUpperCase();
 
       return {
-        id: uid('trip'),
+        // 링크를 아는 사람만 볼 수 있으므로 id는 추측할 수 없어야 한다
+        id: 'trip_' + crypto.randomUUID(),
         title: title.trim() || '새로운 여행 ✈️',
         destination: destination.trim() || '여행지 정하는 중',
         startDate: startDate || '',
@@ -165,173 +166,7 @@
         view: 'home',
         activeTripId: null,
         homeSearch: '',
-        trips: [
-          {
-            id: 'trip_sample_1',
-            title: '2027 봄 우정여행 ✈️',
-            destination: '여행지 정하는 중',
-            startDate: '',
-            endDate: '',
-            days: 3,
-            theme: 'ocean',
-            inviteCode: 'TRIP-84K2',
-            createdAt: '2026-12-29',
-            updatedAt: Date.now(),
-            members: [
-              { id: 'm1', name: '민지', color: '#3B82F6', emoji: '🦊' },
-              { id: 'm2', name: '현우', color: '#10B981', emoji: '🐻' },
-              { id: 'm3', name: '서연', color: '#F43F5E', emoji: '🐰' },
-              { id: 'm4', name: '지훈', color: '#F59E0B', emoji: '🐶' }
-            ],
-            discussions: [
-              {
-                id: 'd1',
-                memberId: 'm1',
-                tag: '기타',
-                text: '얘들아 이번 여행 어디로 갈지부터 투표로 정해보자! 각자 가고 싶은 곳이나 분위기 편하게 올려줘 ✨',
-                time: '오후 2:10',
-                reactions: { '👍': ['m2', 'm3'], '❤️': ['m4'], '🔥': [] },
-                promotedIdeaId: null
-              },
-              {
-                id: 'd2',
-                memberId: 'm2',
-                tag: '맛집',
-                text: '어디로 가든 첫날 저녁엔 현지 대표 맛집 예약해서 제대로 먹고 시작하자! 🍽️',
-                time: '오후 2:14',
-                reactions: { '👍': ['m1', 'm3', 'm4'], '❤️': [], '🔥': ['m1'] },
-                promotedIdeaId: 'idea1'
-              },
-              {
-                id: 'd3',
-                memberId: 'm3',
-                tag: '숙소',
-                text: '숙소는 역이나 시내랑 가까워서 이동 편한 곳으로 잡으면 좋겠어. 다 같이 모여서 수다 떨 거실도 있으면 최고!',
-                time: '오후 2:19',
-                reactions: { '👍': ['m1', 'm4'], '❤️': ['m2'], '🔥': [] },
-                promotedIdeaId: null
-              }
-            ],
-            polls: [
-              {
-                id: 'p1',
-                question: '이번 여행 분위기 어떤 쪽이 좋아?',
-                createdBy: 'm1',
-                options: [
-                  { id: 'po1', text: '맛집 & 카페 투어 위주 (힐링)', votes: ['m1', 'm3'] },
-                  { id: 'po2', text: '액티비티 & 관광지 알차게', votes: ['m2'] },
-                  { id: 'po3', text: '숙소에서 쉬면서 여유롭게', votes: ['m4'] }
-                ]
-              },
-              {
-                id: 'p2',
-                question: '선호하는 이동 수단은?',
-                createdBy: 'm4',
-                options: [
-                  { id: 'po4', text: '대중교통 + 택시', votes: ['m1', 'm3'] },
-                  { id: 'po5', text: '렌터카 대여', votes: ['m2', 'm4'] }
-                ]
-              }
-            ],
-            ideas: [
-              {
-                id: 'idea1',
-                title: '첫날 저녁 환영 식사 (현지 대표 맛집)',
-                category: '식사',
-                memo: '여행지 확정 후 사전 예약하기',
-                estimatedCost: 120000,
-                proposedBy: 'm2',
-                votes: ['m1', 'm2', 'm3', 'm4'],
-                scheduledDay: 1,
-                scheduledItemId: 'it2'
-              },
-              {
-                id: 'idea2',
-                title: '분위기 좋은 전망 카페 & 산책',
-                category: '카페',
-                memo: '노을 시간대 맞춰서 방문 추천',
-                estimatedCost: 30000,
-                proposedBy: 'm1',
-                votes: ['m1', 'm3', 'm4'],
-                scheduledDay: null,
-                scheduledItemId: null
-              },
-              {
-                id: 'idea3',
-                title: '기념품 쇼핑 & 야시장 구경',
-                category: '관광',
-                memo: '둘째 날 저녁 자유시간 코스로 추천',
-                estimatedCost: 50000,
-                proposedBy: 'm4',
-                votes: ['m2', 'm4'],
-                scheduledDay: null,
-                scheduledItemId: null
-              }
-            ],
-            itinerary: [
-              {
-                id: 'it1',
-                day: 1,
-                time: '11:00',
-                title: '집결 및 여행지 이동',
-                category: '이동',
-                location: '출발지 (수정해 주세요)',
-                memo: '늦지 않게 10분 전 도착하기',
-                estimatedCost: 0,
-                sourceIdeaId: null
-              },
-              {
-                id: 'it2',
-                day: 1,
-                time: '18:30',
-                title: '첫날 저녁 환영 식사 (현지 대표 맛집)',
-                category: '식사',
-                location: '장소 미정',
-                memo: '여행지 확정 후 사전 예약하기',
-                estimatedCost: 120000,
-                sourceIdeaId: 'idea1'
-              },
-              {
-                id: 'it3',
-                day: 1,
-                time: '21:00',
-                title: '숙소 체크인 & 자유시간',
-                category: '숙소',
-                location: '숙소 위치 입력',
-                memo: '야식 & 보드게임 챙기기',
-                estimatedCost: 240000,
-                sourceIdeaId: null
-              }
-            ],
-            expenses: [
-              {
-                id: 'e1',
-                title: '숙소 예약금 (예시)',
-                amount: 240000,
-                category: '숙소',
-                paidBy: 'm1',
-                splitBetween: ['m1', 'm2', 'm3', 'm4'],
-                date: '사전 결제'
-              },
-              {
-                id: 'e2',
-                title: '교통편 예매 (예시)',
-                amount: 120000,
-                category: '이동',
-                paidBy: 'm4',
-                splitBetween: ['m1', 'm2', 'm3', 'm4'],
-                date: '사전 결제'
-              }
-            ],
-            checklist: [
-              { id: 'c1', text: '신분증 / 여권 & 예약 확인서', type: 'personal', assigneeId: null, done: false },
-              { id: 'c2', text: '보조배터리 & 충전 케이블', type: 'personal', assigneeId: null, done: false },
-              { id: 'c3', text: '상비약 & 휴지/물티슈', type: 'shared', assigneeId: 'm2', done: false },
-              { id: 'c4', text: '삼각대 / 셀카봉 (단체사진용)', type: 'shared', assigneeId: 'm3', done: false },
-              { id: 'c5', text: '블루투스 스피커 & 보드게임', type: 'shared', assigneeId: 'm1', done: false }
-            ]
-          }
-        ]
+        trips: []
       };
     }
 
@@ -377,7 +212,8 @@
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (raw) {
-          const parsed = JSON.parse(raw);
+          // 예전 샘플 여행은 모두 같은 id라 그대로 두면 서로 다른 사람의 여행이 섞인다
+          const parsed = JSON.parse(raw.replaceAll('trip_sample_1', 'trip_' + crypto.randomUUID()));
           if (parsed && Array.isArray(parsed.trips)) return parsed;
         }
       } catch (e) {}
@@ -432,10 +268,7 @@
         return false;
       }
       try {
-        if (fbUnsubTrips) {
-          fbUnsubTrips();
-          fbUnsubTrips = null;
-        }
+        unsubscribeAllTrips();
         let app;
         if (window.firebase.apps && window.firebase.apps.length > 0) {
           const existing = window.firebase.apps.find(a => a.name === 'gachitrip');
@@ -451,37 +284,9 @@
         fbConnected = true;
         fbStatusText = '실시간 동기화 중';
 
-        // Subscribe to real-time updates on the 'trips' collection
-        fbUnsubTrips = fbDb.collection('trips').onSnapshot((snapshot) => {
-          const remoteTrips = [];
-          snapshot.forEach(doc => {
-            const data = doc.data();
-            if (data && data.id) remoteTrips.push(data);
-          });
-          remoteTrips.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-
-          if (remoteTrips.length > 0) {
-            state.trips = remoteTrips;
-            // Check URL deep link (?trip=ID) if waiting
-            const urlTripId = getUrlTripParam();
-            if (urlTripId && state.trips.some(t => t.id === urlTripId) && state.activeTripId !== urlTripId && !state._handledDeepLink) {
-              state.activeTripId = urlTripId;
-              state.view = 'trip';
-              state._handledDeepLink = true;
-            }
-          } else if (isManualConnect && state.trips.length > 0) {
-            // Upload local starter trips on first connection if cloud is empty
-            state.trips.forEach(t => pushTripToCloud(t));
-          }
-          renderAll(false);
-        }, (err) => {
-          console.error('Firestore snapshot error:', err);
-          fbConnected = false;
-          fbStatusText = '연결 오류 (권한/설정 확인)';
-          renderHeader();
-          if (window.lucide) window.lucide.createIcons();
-          showToast('Firestore 권한 오류가 발생했어요. 보안 규칙을 확인해 주세요.');
-        });
+        // 전체 목록은 조회하지 않는다. 이 기기가 아는 여행과 링크로 받은 여행만 하나씩 구독한다.
+        state.trips.forEach(t => subscribeTrip(t.id));
+        subscribeTrip(getUrlTripParam());
 
         if (isManualConnect) {
           try { localStorage.setItem(FB_CONFIG_STORAGE_KEY, JSON.stringify(config)); } catch (e) {}
@@ -498,11 +303,62 @@
       }
     }
 
+    function subscribeTrip(tripId) {
+      if (!fbConnected || !fbDb || !/^[\w-]+$/.test(tripId || '') || fbTripUnsubs[tripId]) return;
+      fbTripUnsubs[tripId] = fbDb.collection('trips').doc(tripId).onSnapshot((doc) => {
+        const isLinked = tripId === getUrlTripParam() && !state._handledDeepLink;
+        const local = state.trips.find(t => t.id === tripId);
+        const data = doc.exists ? doc.data() : null;
+
+        if (data && data.id === tripId) {
+          state.trips = state.trips.filter(t => t.id !== tripId).concat(data)
+            .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+          getTripUi(data).synced = true;
+          if (isLinked) {
+            state.activeTripId = tripId;
+            state.view = 'trip';
+            state._handledDeepLink = true;
+          }
+        } else if (doc.metadata.fromCache) {
+          return; // 오프라인이라 서버에 있는지 아직 모름
+        } else if (!local) {
+          if (isLinked) showToast('여행을 찾을 수 없어요. 링크가 맞는지 확인해 주세요.');
+          return;
+        } else if (getTripUi(local).synced) {
+          // 서버에 있던 여행이 사라짐 = 다른 친구가 삭제함
+          unsubscribeTrip(tripId);
+          state.trips = state.trips.filter(t => t.id !== tripId);
+          delete localUiPrefs[tripId];
+          if (state.activeTripId === tripId) {
+            state.activeTripId = null;
+            state.view = 'home';
+          }
+        } else {
+          pushTripToCloud(local); // 연결 전에 이 기기에서만 만든 여행
+          return;
+        }
+        renderAll(false);
+      }, (err) => {
+        console.error('Firestore snapshot error:', err);
+        fbConnected = false;
+        fbStatusText = '연결 오류 (권한/설정 확인)';
+        renderHeader();
+        if (window.lucide) window.lucide.createIcons();
+        showToast('Firestore 권한 오류가 발생했어요. 보안 규칙을 확인해 주세요.');
+      });
+    }
+
+    function unsubscribeTrip(tripId) {
+      if (fbTripUnsubs[tripId]) fbTripUnsubs[tripId]();
+      delete fbTripUnsubs[tripId];
+    }
+
+    function unsubscribeAllTrips() {
+      Object.keys(fbTripUnsubs).forEach(unsubscribeTrip);
+    }
+
     function disconnectFirebase() {
-      if (fbUnsubTrips) {
-        fbUnsubTrips();
-        fbUnsubTrips = null;
-      }
+      unsubscribeAllTrips();
       fbDb = null;
       fbConnected = false;
       fbStatusText = '로컬 모드';
@@ -519,12 +375,14 @@
           console.error('Firestore write error:', err);
           showToast('클라우드 저장 중 오류가 발생했어요 (보안 규칙 확인 필요).');
         });
+        subscribeTrip(trip.id);
       } catch (e) {}
     }
 
     function deleteTripFromCloud(tripId) {
       if (!fbConnected || !fbDb || !tripId) return;
       try {
+        unsubscribeTrip(tripId);
         fbDb.collection('trips').doc(tripId).delete().catch(err => {
           console.error('Firestore delete error:', err);
         });
@@ -2108,7 +1966,7 @@
         disconnectFirebase();
         closeModal();
       } else if (action === 'copy-firestore-rules') {
-        const rules = `rules_version = '2';\nservice cloud.firestore {\n  match /databases/{database}/documents {\n    match /trips/{tripId} {\n      allow read, write: if true;\n    }\n  }\n}`;
+        const rules = `rules_version = '2';\nservice cloud.firestore {\n  match /databases/{database}/documents {\n    match /trips/{tripId} {\n      allow get, create, update, delete: if true;\n    }\n  }\n}`;
         copyText(rules, 'Firestore 보안 규칙을 복사했어요!');
       } else if (action === 'go-home') {
         state.view = 'home';
