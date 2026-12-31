@@ -1,6 +1,6 @@
 import * as Clipboard from 'expo-clipboard';
-import { useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Share, TextInput, View } from 'react-native';
+import { useRef, useState } from 'react';
+import { KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, type ScrollViewInstance, Share, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   CATEGORIES, TAGS, TAG_TO_CATEGORY, THEMES, type Idea, type Item, type Trip, byTime, clampDays, dday, endDateOf, inviteText, makeMember, memberOf, period,
@@ -10,6 +10,8 @@ import type { Store } from './store';
 import { Btn, C, Card, Chip, Empty, FormSheet, type FormSpec, Icon, Row, T, Tag, confirm, notify, st } from './ui';
 
 const TABS = ['토의', '일정', '정산', '준비물'] as const;
+const TALKS = ['대화', '투표', '아이디어'] as const;
+type TalkTab = (typeof TALKS)[number];
 const categoryOptions = Object.keys(CATEGORIES).map((value) => ({ value, label: value }));
 const people = (trip: Trip) => trip.members.map((m) => ({ value: m.id, label: `${m.emoji} ${m.name}` }));
 const share = (message: string) => Share.share({ message }).catch(() => Clipboard.setStringAsync(message).then(() => notify('복사했어요', '채팅방에 붙여넣어 주세요.')));
@@ -18,7 +20,10 @@ type P = { trip: Trip; me: string; edit: (change: (draft: Trip) => void) => void
 
 export function TripScreen({ trip, store, back }: { trip: Trip; store: Store; back: () => void }) {
   const [tab, setTab] = useState<(typeof TABS)[number]>('토의');
+  const [talk, setTalk] = useState<TalkTab>('대화');
   const [day, setDay] = useState(1);
+  const [refreshing, setRefreshing] = useState(false);
+  const list = useRef<ScrollViewInstance>(null);
   const [form, setForm] = useState<FormSpec | null>(null);
   const [sharing, setSharing] = useState(false);
   const me = store.me[trip.id];
@@ -92,15 +97,20 @@ export function TripScreen({ trip, store, back }: { trip: Trip; store: Store; ba
                 </Row>
               </Card>
             )}
-            <ScrollView key={tab} style={{ flex: 1 }} contentContainerStyle={{ padding: 12, gap: 10 }} keyboardShouldPersistTaps="handled">
-              {tab === '토의' && <Talk {...p} goDay={(d) => { setDay(d); setTab('일정'); }} />}
+            <ScrollView
+              key={tab === '토의' ? talk : tab} ref={list} style={{ flex: 1 }} contentContainerStyle={{ padding: 12, gap: 10 }} keyboardShouldPersistTaps="handled"
+              maintainVisibleContentPosition={{ minIndexForVisible: 0 }} // 지난 글을 읽는 동안 새 글이 와도 화면이 밀리지 않게
+              refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); store.refresh(trip.id).finally(() => setRefreshing(false)); }} />}
+            >
+              {tab === '토의' && <Talk {...p} talk={talk} setTalk={setTalk} goDay={(d) => { setDay(d); setTab('일정'); }} />}
               {tab === '일정' && <Plan {...p} day={day} setDay={setDay} />}
               {tab === '정산' && <Money {...p} day={day} />}
               {tab === '준비물' && <Bag {...p} />}
             </ScrollView>
-            {tab === '토의' && <Composer send={(text, tag) => {
+            {tab === '토의' && talk === '대화' && <Composer send={(text, tag) => {
               const time = new Date().toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' });
               store.say(trip, { id: uid('d'), memberId: me, tag, text, time, reactions: {}, promotedIdeaId: null });
+              list.current?.scrollTo({ y: 0 }); // 새 글은 맨 위
             }} />}
           </>
         )}
@@ -158,8 +168,8 @@ function scheduleIdea({ trip, edit, ask }: P, idea: Idea, day: number) {
   });
 }
 
-function Talk(p: P & { goDay: (day: number) => void }) {
-  const { trip, me, edit, ask } = p;
+function Talk(p: P & { talk: TalkTab; setTalk: (t: TalkTab) => void; goDay: (day: number) => void }) {
+  const { trip, me, edit, ask, talk } = p;
   const newIdea = (title = '', category = '관광', messageId?: string) => ask({
     title: '아이디어 추가', action: '추가', initial: { title, category },
     fields: [
@@ -181,8 +191,11 @@ function Talk(p: P & { goDay: (day: number) => void }) {
     }),
   });
   const ideas = [...trip.ideas].sort((a, b) => Number(!!a.scheduledDay) - Number(!!b.scheduledDay) || (b.votes?.length ?? 0) - (a.votes?.length ?? 0));
+  const count = { 대화: trip.discussions.length, 투표: trip.polls.length, 아이디어: trip.ideas.length };
   return (
     <>
+      <Row style={{ gap: 8 }}>{TALKS.map((t) => <Chip key={t} label={`${t} ${count[t]}`} on={t === talk} onPress={() => p.setTalk(t)} />)}</Row>
+      {talk === '투표' && <>
       <Head title="투표" action="+ 새 투표" onPress={newPoll} />
       {!trip.polls.length && <Empty>고민되는 건 투표로 정해 보세요.</Empty>}
       {trip.polls.map((poll) => {
@@ -213,6 +226,8 @@ function Talk(p: P & { goDay: (day: number) => void }) {
         );
       })}
 
+      </>}
+      {talk === '아이디어' && <>
       <Head title="아이디어" action="+ 추가" onPress={() => newIdea()} />
       {!ideas.length && <Empty>가고 싶은 곳을 후보로 올려 보세요.</Empty>}
       {ideas.map((i) => (
@@ -231,7 +246,8 @@ function Talk(p: P & { goDay: (day: number) => void }) {
         </Card>
       ))}
 
-      <Head title="대화" />
+      </>}
+      {talk === '대화' && <>
       {!trip.discussions.length && <Empty>첫 의견을 남겨 보세요.</Empty>}
       {[...trip.discussions].reverse().map((m) => {
         const who = memberOf(trip, m.memberId);
@@ -251,6 +267,7 @@ function Talk(p: P & { goDay: (day: number) => void }) {
           </Card>
         );
       })}
+      </>}
     </>
   );
 }

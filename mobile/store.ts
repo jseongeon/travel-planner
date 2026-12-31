@@ -7,9 +7,11 @@ import {
 } from 'firebase/auth';
 // @ts-expect-error 앱용 빌드에는 있지만 firebase의 공개 타입에 빠져 있다
 import { getReactNativePersistence } from 'firebase/auth';
-import { arrayRemove, arrayUnion, deleteDoc, doc, getDocFromServer, getFirestore, onSnapshot, setDoc, updateDoc } from 'firebase/firestore';
+import {
+  arrayRemove, arrayUnion, deleteDoc, disableNetwork, doc, enableNetwork, getDocFromServer, getFirestore, onSnapshot, runTransaction, setDoc, updateDoc,
+} from 'firebase/firestore';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { type Message, type Trip, authMessage, isEasyPin, newTrip, parseInvite, phoneId, phoneLabel } from './lib';
 import { notify } from './ui';
 
@@ -51,6 +53,17 @@ const accountFailed = (e: unknown) => {
   console.warn(e);
   notify('계정에 여행 목록을 저장하지 못했어요', '이 폰에는 그대로 남아 있어요. 잠시 뒤 앱을 다시 열어 주세요.');
 };
+/** draft에 change를 적용하고 바뀐 항목만 돌려준다. 바뀐 것이 없으면 null. */
+const changesOf = (trip: Trip, change: (draft: Trip) => void) => {
+  const draft: Trip = JSON.parse(JSON.stringify(trip));
+  change(draft);
+  const keys = (Object.keys(draft) as (keyof Trip)[]).filter((k) => JSON.stringify(draft[k]) !== JSON.stringify(trip[k]));
+  return keys.length ? { ...Object.fromEntries(keys.map((k) => [k, draft[k]])), updatedAt: Date.now() } : null;
+};
+let saving: Promise<unknown> = Promise.resolve(); // 연달아 누른 변경끼리 부딪히지 않게 차례로 저장한다
+/** 실시간 연결을 새로 맺는다. 폰이 앱을 재웠다 깨우면 연결이 끊긴 줄 모르고 멈춰 있을 수 있다. */
+const reconnect = () => disableNetwork(db).then(() => enableNetwork(db));
+
 /** 성공하면 true. 실패하면 이유를 알리고 false. */
 const tryAuth = (work: Promise<unknown>) => work.then(() => true, (e) => {
   console.warn(e);
@@ -64,6 +77,7 @@ export function useTrips() {
   const [user, setUser] = useState<User | null>(null); // 로그인은 선택이라 null이어도 모든 기능이 동작한다
   const accountSub = useRef<(() => void) | null>(null);
   const subs = useRef<Record<string, () => void>>({});
+  const [round, setRound] = useState(0); // 오류로 끊긴 구독을 다시 맺을 때 올린다
   const latest = useRef(local);
   latest.current = local;
 
@@ -73,6 +87,18 @@ export function useTrips() {
       .catch(console.warn)
       .finally(() => setReady(true));
     return () => Object.values(subs.current).forEach((stop) => stop());
+  }, []);
+
+  useEffect(() => {
+    let leftAt = 0;
+    const sub = AppState.addEventListener('change', (now) => {
+      if (now === 'background') leftAt = Date.now();
+      else if (now === 'active' && leftAt && Date.now() - leftAt > 5000) {
+        leftAt = 0;
+        reconnect().then(() => setRound((n) => n + 1)).catch(console.warn);
+      }
+    });
+    return () => sub.remove();
   }, []);
 
   useEffect(() => {
@@ -151,10 +177,10 @@ export function useTrips() {
       }, (e) => {
         console.warn(e);
         delete subs.current[id];
-        notify('여행을 불러오지 못했어요', '잠시 뒤 앱을 다시 열어 주세요.');
+        notify('여행을 불러오지 못했어요', '화면을 아래로 당겨 새로고침해 주세요.');
       });
     }
-  }, [ids, ready, drop, upload, link, unlink]);
+  }, [ids, ready, round, drop, upload, link, unlink]);
 
   return {
     ready,
@@ -213,13 +239,37 @@ export function useTrips() {
         return null;
       }
     },
-    /** 바뀐 항목만 저장한다. ponytail: 같은 항목(예: 투표)을 두 명이 동시에 고치면 나중 것이 남음. 잦아지면 runTransaction으로. */
+    /** 화면을 먼저 바꾸고, 저장할 때는 서버의 지금 내용에 같은 변경을 다시 적용한다. 그 사이 친구가 쓴 내용을 덮어쓰지 않는다. */
     edit(trip: Trip, change: (draft: Trip) => void) {
-      const draft: Trip = JSON.parse(JSON.stringify(trip));
-      change(draft);
-      const keys = (Object.keys(draft) as (keyof Trip)[]).filter((k) => JSON.stringify(draft[k]) !== JSON.stringify(trip[k]));
-      if (!keys.length) return;
-      updateDoc(ref(trip.id), { ...Object.fromEntries(keys.map((k) => [k, draft[k]])), updatedAt: Date.now() }).catch(failed);
+      const mine = changesOf(trip, change);
+      if (!mine) return;
+      const show = (next: Trip) => setLocal((s) => ({ ...s, trips: s.trips.map((t) => (t.id === trip.id ? next : t)) }));
+      show({ ...trip, ...mine });
+      const undo = (e: unknown) => {
+        show(trip);
+        failed(e);
+      };
+      saving = saving.then(() => runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref(trip.id));
+        if (!snap.exists()) throw { code: 'unavailable' }; // 아직 올라가는 중인 여행
+        const next = changesOf(fill(snap.data()), change);
+        if (next) tx.update(ref(trip.id), next);
+      })).catch((e) => {
+        if (e?.code !== 'unavailable') return undo(e);
+        updateDoc(ref(trip.id), mine).catch(undo); // 오프라인: 연결되면 올라가도록 맡겨 둔다. 끝을 기다리면 다음 저장이 막힌다
+      });
+    },
+    /** 서버의 최신 내용을 다시 받는다. */
+    async refresh(id: string) {
+      try {
+        await reconnect();
+        const snap = await getDocFromServer(ref(id));
+        if (snap.exists()) setLocal((s) => ({ ...s, trips: s.trips.map((t) => (t.id === id ? fill(snap.data()) : t)) }));
+        setRound((n) => n + 1);
+      } catch (e) {
+        console.warn(e);
+        notify('새로고침하지 못했어요', '인터넷 연결을 확인해 주세요.');
+      }
     },
     /** 대화는 동시에 보내는 일이 흔해 덮어쓰지 않고 덧붙인다. */
     say: (trip: Trip, message: Message) =>

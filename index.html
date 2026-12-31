@@ -12,6 +12,8 @@
   <script src="https://cdn.jsdelivr.net/npm/firebase@10.14.1/firebase-app-compat.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/firebase@10.14.1/firebase-firestore-compat.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/firebase@10.14.1/firebase-auth-compat.js"></script>
+  <!-- 바뀐 부분만 고쳐 그려, 쓰던 글과 스크롤 위치를 지킨다 -->
+  <script src="https://cdn.jsdelivr.net/npm/morphdom@2.7.4/dist/morphdom-umd.min.js"></script>
   <style>
     :root {
       font-family: "Inter", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", -apple-system, BlinkMacSystemFont, sans-serif;
@@ -112,6 +114,8 @@
     let fbConnected = false;
     let fbStatusText = '로컬 모드';
     const fbTripUnsubs = {}; // tripId -> 구독 해제 함수
+    const fbBase = {};       // tripId -> 서버와 마지막으로 맞춘 내용. 내가 무엇을 바꿨는지 가려내는 기준
+    const fbQueues = {};     // tripId -> 저장 순서를 지키는 대기열
     let pendingJoinId = ''; // 초대 링크·코드로 받아 화면을 열어 줄 여행
     let fbAuth = null;
     let fbUser = null; // 로그인한 사용자. 로그인은 선택이라 null이어도 모든 기능이 동작한다
@@ -292,6 +296,8 @@
         fbConnected = true;
         fbStatusText = '실시간 동기화 중';
 
+        state.trips.filter(t => getTripUi(t).synced).forEach(t => { fbBase[t.id] = clone(t); });
+
         // 전체 목록은 조회하지 않는다. 이 기기가 아는 여행과 링크로 받은 여행만 하나씩 구독한다.
         state.trips.forEach(t => subscribeTrip(t.id));
         subscribeTrip(pendingJoinId);
@@ -322,6 +328,7 @@
         if (data && data.id === tripId) {
           state.trips = state.trips.filter(t => t.id !== tripId).concat(data)
             .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+          if (fbBase[tripId] || !doc.metadata.hasPendingWrites) fbBase[tripId] = clone(data);
           if (!doc.metadata.hasPendingWrites) { // 아직 못 올린 여행을 올라간 것으로 치면 나중에 삭제된 줄 알고 지운다
             getTripUi(data).synced = true;
             linkTrips([tripId]);
@@ -347,12 +354,14 @@
           unlinkTrip(tripId);
           delete localUiPrefs[tripId];
         } else {
+          delete fbBase[tripId];
           pushTripToCloud(local); // 연결 전에 이 기기에서만 만든 여행
           return;
         }
         renderAll(false);
       }, (err) => {
         console.error('Firestore snapshot error:', err);
+        delete fbTripUnsubs[tripId]; // 새로고침하면 다시 구독한다
         fbConnected = false;
         fbStatusText = '연결 오류 (권한/설정 확인)';
         renderHeader();
@@ -383,6 +392,7 @@
     /** 이 기기의 목록에서만 뺀다. 서버의 여행은 그대로다. */
     function forgetTrip(tripId) {
       unsubscribeTrip(tripId);
+      delete fbBase[tripId];
       state.trips = state.trips.filter(t => t.id !== tripId);
       if (state.activeTripId === tripId) {
         state.activeTripId = null;
@@ -506,12 +516,119 @@
       renderAll(false);
     }
 
+    function clone(value) {
+      return JSON.parse(JSON.stringify(value));
+    }
+
+    function isSame(a, b) {
+      return JSON.stringify(a) === JSON.stringify(b);
+    }
+
+    // base에서 내가 바꾼 것만 theirs(서버의 지금 내용)에 얹는다. 목록은 id로 짝을 맞춘다.
+    function merge3(base, mine, theirs) {
+      if (isSame(base, mine)) return theirs;
+      if (isSame(base, theirs)) return mine;
+      if (Array.isArray(mine) && Array.isArray(theirs)) {
+        const key = x => (x && x.id) || JSON.stringify(x);
+        const index = list => new Map((list || []).map(x => [key(x), x]));
+        const b = index(base), m = index(mine), t = index(theirs);
+        const kept = theirs.filter(x => m.has(key(x)) || !b.has(key(x)))
+          .map(x => m.has(key(x)) ? merge3(b.get(key(x)), m.get(key(x)), x) : x);
+        const added = mine.filter(x => !b.has(key(x)) && !t.has(key(x)));
+        return added.length && added[0] === mine[0] ? [...added, ...kept] : [...kept, ...added];
+      }
+      if (mine && theirs && typeof mine === 'object' && typeof theirs === 'object') {
+        const merged = {};
+        Object.keys({ ...theirs, ...mine }).forEach(k => {
+          const value = merge3(base ? base[k] : undefined, mine[k], theirs[k]);
+          if (value !== undefined) merged[k] = value;
+        });
+        return merged;
+      }
+      return mine;
+    }
+
+    function saveError(err) {
+      console.error('Firestore write error:', err);
+      showToast('저장하지 못했어요. 인터넷 연결을 확인하고 새로고침해 주세요.');
+    }
+
+    /** 글은 동시에 보내는 일이 흔해 덮어쓰지 않고 서버 목록에 덧붙인다. */
+    function sendMessage(trip, message) {
+      if (!trip.discussions) trip.discussions = [];
+      trip.discussions.push(message);
+      const list = document.getElementById('discussList');
+      if (list) list.scrollTop = list.scrollHeight; // 내가 쓴 글은 항상 보이게
+      if (!fbBase[trip.id]) return renderAll(true);
+      renderAll(false);
+      if (!fbDb) return;
+      fbDb.collection('trips').doc(trip.id)
+        .update({ discussions: window.firebase.firestore.FieldValue.arrayUnion(message), updatedAt: Date.now() })
+        .catch(saveError);
+    }
+
+    /** 여행 전체를 덮어쓰면 그 사이 친구가 쓴 내용이 사라진다. 서버의 지금 내용을 읽어 내가 바꾼 것만 얹는다. */
+    function saveChanges(trip) {
+      const base = fbBase[trip.id];
+      const mine = fbBase[trip.id] = clone(trip);
+      const keys = Object.keys(mine).filter(k => k !== 'updatedAt' && !isSame(base[k], mine[k]));
+      if (!keys.length) return;
+      const ref = fbDb.collection('trips').doc(trip.id);
+      const changes = theirs => ({ ...Object.fromEntries(keys.map(k => [k, merge3(base[k], mine[k], theirs[k])])), updatedAt: mine.updatedAt });
+      const offline = { code: 'unavailable' };
+      const save = () => (navigator.onLine === false ? Promise.reject(offline) : fbDb.runTransaction(async (tx) => {
+        const doc = await tx.get(ref);
+        if (!doc.exists) throw offline; // 아직 올라가는 중인 여행
+        tx.update(ref, changes(doc.data()));
+      })).catch((err) => {
+        if (err.code !== 'unavailable') throw err;
+        ref.update(changes(base)).catch(saveError); // 오프라인: 연결되면 올라가도록 맡겨 둔다
+      });
+      fbQueues[trip.id] = (fbQueues[trip.id] || Promise.resolve()).then(save).catch(saveError);
+    }
+
+    /** 실시간 연결을 새로 맺는다. 휴대폰이 앱을 재웠다 깨우면 연결이 끊긴 줄 모르고 멈춰 있을 수 있다. */
+    async function reconnect() {
+      if (!fbDb) return;
+      await fbDb.disableNetwork();
+      await fbDb.enableNetwork();
+      fbConnected = true;
+      fbStatusText = '실시간 동기화 중';
+      state.trips.forEach(t => subscribeTrip(t.id));
+    }
+
+    async function refresh() {
+      const trip = getActiveTrip() || state.trips[0];
+      try {
+        await reconnect();
+        if (trip) { // 저장에 실패해 이 화면에만 남은 내용도 서버 내용으로 맞춘다
+          unsubscribeTrip(trip.id);
+          subscribeTrip(trip.id);
+        }
+        if (trip) await fbDb.collection('trips').doc(trip.id).get({ source: 'server' });
+        showToast('최신 내용으로 새로고침했어요');
+      } catch (err) {
+        console.error('Refresh error:', err);
+        showToast('새로고침하지 못했어요. 인터넷 연결을 확인해 주세요.');
+      }
+      renderAll(false);
+    }
+
+    let hiddenAt = 0;
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) hiddenAt = Date.now();
+      else if (hiddenAt && Date.now() - hiddenAt > 5000) reconnect().catch(err => console.error('Reconnect error:', err));
+    });
+
     function pushTripToCloud(trip) {
       if (!fbConnected || !fbDb || !trip || !trip.id) return;
       try {
         trip.updatedAt = Date.now();
-        fbDb.collection('trips').doc(trip.id).set(trip, { merge: true }).then(() => {
+        if (fbBase[trip.id]) return saveChanges(trip);
+        const sent = clone(trip);
+        fbDb.collection('trips').doc(trip.id).set(sent, { merge: true }).then(() => {
           if (!state.trips.some(t => t.id === trip.id)) return;
+          fbBase[trip.id] = fbBase[trip.id] || sent; // 이제부터는 바꾼 것만 저장
           getTripUi(trip).synced = true;
           linkTrips([trip.id]);
           saveLocalState();
@@ -663,16 +780,14 @@
 
     // ==================== RENDER HEADER ====================
     function renderSyncPill() {
-      if (fbConnected) {
-        return `
-          <span class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
-            <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-            <span class="hidden sm:inline">실시간 동기화 중</span>
-            <span class="sm:hidden">실시간</span>
-          </span>
-        `;
-      }
-      return '';
+      if (!fbDb) return '';
+      return `
+        <button type="button" data-action="refresh" aria-label="새로고침" title="새로고침"
+          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border shrink-0 transition ${fbConnected ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200' : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'}">
+          <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+          <span>${fbConnected ? '실시간' : '다시 연결'}</span>
+        </button>
+      `;
     }
 
     function renderHeader() {
@@ -1015,7 +1130,9 @@
                 </div>
               </div>
 
-              <div class="p-4 space-y-3 max-h-[420px] overflow-y-auto bg-slate-50/50">
+              <div class="relative">
+              <button id="btnNewMsgs" type="button" data-action="scroll-discuss" class="hidden absolute bottom-3 left-1/2 -translate-x-1/2 z-10 px-4 py-2 rounded-full bg-blue-600 text-white text-xs font-bold shadow-lg">새 글 보기 ↓</button>
+              <div id="discussList" class="p-4 space-y-3 max-h-[420px] overflow-y-auto bg-slate-50/50">
                 ${filteredMsgs.length === 0 ? `
                   <div class="text-center py-10 text-slate-400 text-sm">아직 '${escapeHtml(ui.discussFilter)}' 주제의 토의가 없어요. 첫 의견을 남겨보세요!</div>
                 ` : filteredMsgs.map(msg => {
@@ -1059,6 +1176,7 @@
                     </div>
                   `;
                 }).join('')}
+              </div>
               </div>
 
               <form id="formAddDiscuss" class="p-3.5 bg-white border-t border-slate-200 flex flex-col sm:flex-row gap-2">
@@ -2157,15 +2275,67 @@
         pushTripToCloud(trip);
       }
       renderHeader();
-      const body = document.getElementById('appBody');
-      if (state.view === 'trip' && trip) {
-        body.innerHTML = renderInstallTip() + renderTripDetailView(trip);
-      } else {
-        state.view = 'home';
-        body.innerHTML = renderInstallTip() + renderHomeView();
-      }
+      const isTrip = state.view === 'trip' && trip;
+      if (!isTrip) state.view = 'home';
+      const html = renderInstallTip() + (isTrip ? renderTripDetailView(trip) : renderHomeView());
+      const ui = isTrip ? getTripUi(trip) : null;
+      const viewKey = isTrip ? [trip.id, ui.activeTab, ui.discussFilter].join() : 'home';
+      const isSameView = viewKey === lastViewKey;
+      const msgCount = isTrip ? (trip.discussions || []).length : 0;
+      const stickToBottom = !isSameView || isDiscussAtBottom();
+
+      paintBody(html, isSameView);
+
+      hasNewMsgs = !stickToBottom && (hasNewMsgs || msgCount > lastMsgCount);
+      lastViewKey = viewKey;
+      lastMsgCount = msgCount;
       if (window.lucide) window.lucide.createIcons();
+      const list = document.getElementById('discussList');
+      if (list && stickToBottom) list.scrollTop = list.scrollHeight;
+      showNewMsgsButton();
     }
+
+    let lastViewKey = '';
+    let lastMsgCount = 0;
+    let hasNewMsgs = false; // 위쪽 글을 읽는 동안 아래에 새 글이 왔는지
+
+    /** 같은 화면이면 바뀐 부분만 고친다. 통째로 갈아 끼우면 친구 글이 올 때마다 쓰던 글이 지워지고 스크롤이 맨 위로 간다. */
+    function paintBody(html, isSameView) {
+      const body = document.getElementById('appBody');
+      if (!isSameView || !window.morphdom) {
+        body.innerHTML = html;
+        return;
+      }
+      const next = body.cloneNode(false);
+      next.innerHTML = html;
+      next.querySelectorAll('.animate-in').forEach(el => el.classList.remove('animate-in'));
+      const picked = [...body.querySelectorAll('select[id]')].map(el => [el.id, el.value]);
+      window.morphdom(body, next, {
+        childrenOnly: true,
+        onBeforeElUpdated: (from) => !from.matches('input:not([type="checkbox"]), textarea')
+      });
+      picked.forEach(([id, value]) => {
+        const el = document.getElementById(id);
+        if (el && [...el.options].some(o => o.value === value)) el.value = value;
+      });
+    }
+
+    function isDiscussAtBottom() {
+      const list = document.getElementById('discussList');
+      return !list || list.scrollHeight - list.clientHeight - list.scrollTop < 60;
+    }
+
+    function showNewMsgsButton() {
+      const btn = document.getElementById('btnNewMsgs');
+      if (btn) btn.classList.toggle('hidden', !hasNewMsgs);
+    }
+
+    // scroll 이벤트는 위로 전달되지 않아 capture로 받는다
+    document.addEventListener('scroll', (e) => {
+      if (e.target.id !== 'discussList' || !hasNewMsgs || !isDiscussAtBottom()) return;
+      hasNewMsgs = false;
+      showNewMsgsButton();
+    }, true);
 
     function readDraftFormValues() {
       return {
@@ -2256,6 +2426,12 @@
         openInviteModal();
       } else if (action === 'open-join') {
         openJoinModal();
+      } else if (action === 'refresh') {
+        btn.disabled = true;
+        refresh();
+      } else if (action === 'scroll-discuss') {
+        const list = document.getElementById('discussList');
+        list.scrollTo({ top: list.scrollHeight, behavior: 'smooth' });
       } else if (action === 'open-login') {
         openLoginModal();
       } else if (action === 'logout') {
@@ -2503,8 +2679,8 @@
         const text = input.value.trim();
         if (!text) return;
         const now = new Date();
-        if (!trip.discussions) trip.discussions = [];
-        trip.discussions.push({
+        input.value = '';
+        sendMessage(trip, {
           id: uid('d'),
           memberId: ui.currentMemberId,
           tag,
@@ -2513,8 +2689,6 @@
           reactions: { '👍': [], '❤️': [], '🔥': [] },
           promotedIdeaId: null
         });
-        input.value = '';
-        renderAll(true);
       } else if (form.id === 'formNewIdea') {
         const title = document.getElementById('ideaTitle').value.trim();
         const category = document.getElementById('ideaCategory').value;
