@@ -1,6 +1,6 @@
 // 실행: npm run check
 import assert from 'node:assert';
-import { dday, endDateOf, inviteText, newTrip, parseInvite, settle, summaryText } from './lib.ts';
+import { dday, endDateOf, inviteText, isEasyPin, newTrip, parseInvite, phoneId, phoneLabel, settle, summaryText } from './lib.ts';
 
 const t = newTrip('trip_934ojkw', { title: '제주', destination: '', startDate: '2027-02-27', days: 3, theme: 'ocean', me: '나', friends: '민지, 현우' });
 assert.equal(t.members.length, 3);
@@ -11,6 +11,11 @@ assert.equal(parseInvite('https://x.io/?trip=trip_1cded04f-8d87-4dbd-a9ce-6ad630
 assert.equal(parseInvite('안녕'), null);
 assert.equal(dday('2027-02-27', new Date(2027, 1, 26, 23)), 'D-1');
 assert.equal(dday('2027-02-27', new Date(2027, 1, 27, 9)), 'D-Day');
+
+for (const x of ['010-1234-5678', '01012345678', '+82 10 1234 5678', '+82 010-1234-5678']) assert.equal(phoneId(x), '01012345678@phone.invalid');
+for (const x of ['', '1234', '02-123-4567', '010-1234-56789']) assert.equal(phoneId(x), null);
+assert.equal(phoneLabel('01012345678@phone.invalid'), '010-1234-5678');
+assert.deepEqual(['000000', '123456', '987654', '135790'].map(isEasyPin), [true, true, true, false]);
 
 const [a, b, c] = t.members.map((m) => m.id);
 const e = { id: 'e', title: '', category: '식사', date: '' };

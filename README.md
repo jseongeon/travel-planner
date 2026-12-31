@@ -34,7 +34,7 @@ npm run icons    # public/icons 재생성
    - **Google**
 3. **빌드 → Firestore Database → 데이터베이스 만들기** (프로덕션 모드, 리전은 `asia-northeast3`(서울) 권장).
 4. **Firestore → 규칙** 탭에 [`firestore.rules`](firestore.rules) 내용을 붙여넣고 게시 — 초대 링크를 아는
-   사람만 그 여행을 보고 고칠 수 있고, 전체 여행 목록은 조회할 수 없습니다.
+   사람만 그 여행을 보고 고칠 수 있고, 전체 여행 목록은 조회할 수 없습니다. 로그인한 사람의 여행 목록(`users/{uid}`)은 본인만 봅니다.
 
 5. **프로젝트 설정(⚙️) → 내 앱 → 웹 앱(</>) 추가** → 표시되는 `firebaseConfig` 값을
    `src/firebase/firebaseConfig.ts`에 붙여넣기. (이 값들은 공개돼도 안전하며 커밋해도 됩니다.

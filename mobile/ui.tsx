@@ -52,7 +52,7 @@ export function Icon({ name, label, onPress, color = C.sub, size = 20 }: { name:
 }
 
 export type Field = {
-  key: string; label: string; type?: 'text' | 'multiline' | 'number' | 'date' | 'time' | 'choice' | 'multi'; hint?: string;
+  key: string; label: string; type?: 'text' | 'phone' | 'pin' | 'multiline' | 'number' | 'date' | 'time' | 'choice' | 'multi'; hint?: string;
   options?: { value: string; label: string }[]; required?: boolean; paste?: boolean;
 };
 export type Values = Record<string, string>;
@@ -107,7 +107,9 @@ function Input({ f, value, set }: { f: Field; value: string; set: (v: string) =>
   return (
     <TextInput accessibilityLabel={f.label} value={value} multiline={f.type === 'multiline'} placeholderTextColor="#94A3B8"
       placeholder={f.hint ?? (f.type === 'date' ? '2027-03-01' : f.type === 'time' ? '14:00' : undefined)}
-      keyboardType={f.type === 'number' ? 'number-pad' : 'default'}
+      keyboardType={f.type === 'number' || f.type === 'pin' ? 'number-pad' : f.type === 'phone' ? 'phone-pad' : 'default'}
+      secureTextEntry={f.type === 'pin'} maxLength={f.type === 'pin' ? 6 : undefined}
+      autoComplete={f.type === 'phone' ? 'tel' : f.type === 'pin' ? 'current-password' : undefined}
       onChangeText={(x) => set(f.type === 'number' ? x.replace(/\D/g, '') : x)}
       style={[st.input, f.type === 'multiline' && { minHeight: 96, textAlignVertical: 'top' }]} />
   );

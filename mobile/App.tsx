@@ -5,7 +5,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { THEMES, clampDays, dday, period, themeOptions } from './lib';
 import { useTrips } from './store';
 import { TripScreen } from './TripScreen';
-import { Btn, C, Empty, FormSheet, type FormSpec, Row, T, st } from './ui';
+import { Btn, C, Card, Empty, FormSheet, type FormSpec, Row, T, confirm, st } from './ui';
 
 export default function App() {
   const store = useTrips();
@@ -43,6 +43,16 @@ export default function App() {
       setOpenId(id);
     },
   });
+  const login = () => setForm({
+    title: '내 계정', action: '계속하기', initial: { mode: 'login' },
+    fields: [
+      { key: 'mode', label: '지금 이 폰에 있는 여행도 계정에 함께 저장돼요', type: 'choice', options: [{ value: 'login', label: '로그인' }, { value: 'signup', label: '처음 가입' }] },
+      { key: 'phone', label: '휴대폰 번호', type: 'phone', hint: '010-0000-0000', required: true },
+      { key: 'pin', label: '숫자 6자리 (잊으면 되찾을 수 없어요)', type: 'pin', required: true },
+    ],
+    submit: (v) => store.signIn(v.mode, v.phone, v.pin),
+  });
+  const logout = () => confirm('로그아웃할까요?', '계정에 저장된 여행은 이 폰에서 사라지고, 다시 로그인하면 그대로 나와요.', '로그아웃', store.logout);
 
   return (
     <SafeAreaProvider>
@@ -57,6 +67,15 @@ export default function App() {
                   <View style={{ flex: 1 }}><Btn label="새 여행 만들기" onPress={create} /></View>
                   <View style={{ flex: 1 }}><Btn kind="soft" label="초대 코드로 참여" onPress={join} /></View>
                 </Row>
+                <Card>
+                  <Row style={{ gap: 12, justifyContent: 'space-between' }}>
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <T w="700" lines={1}>{store.phone ?? '여행 목록을 내 계정에 저장하세요'}</T>
+                      <T s={13} c={C.sub}>{store.phone ? '여행 목록이 이 계정에 저장되고 있어요.' : '로그인하면 폰을 바꾸거나 앱을 다시 설치해도 그대로 남아요.'}</T>
+                    </View>
+                    <Btn kind="soft" label={store.phone ? '로그아웃' : '로그인'} onPress={store.phone ? logout : login} />
+                  </Row>
+                </Card>
                 {!store.trips.length && <Empty>아직 여행이 없어요.{'\n'}새로 만들거나 친구에게 초대 코드를 받아 보세요.</Empty>}
                 {store.trips.map((t) => (
                   <Pressable key={t.id} accessibilityRole="button" onPress={() => setOpenId(t.id)} style={({ pressed }) => [st.card, { padding: 0, overflow: 'hidden', gap: 0, opacity: pressed ? 0.8 : 1 }]}>

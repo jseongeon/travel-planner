@@ -11,6 +11,7 @@
   <!-- Firebase Compat SDK (Firestore 실시간 동기화용) -->
   <script src="https://cdn.jsdelivr.net/npm/firebase@10.14.1/firebase-app-compat.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/firebase@10.14.1/firebase-firestore-compat.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/firebase@10.14.1/firebase-auth-compat.js"></script>
   <style>
     :root {
       font-family: "Inter", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", -apple-system, BlinkMacSystemFont, sans-serif;
@@ -112,6 +113,10 @@
     let fbStatusText = '로컬 모드';
     const fbTripUnsubs = {}; // tripId -> 구독 해제 함수
     let pendingJoinId = ''; // 초대 링크·코드로 받아 화면을 열어 줄 여행
+    let fbAuth = null;
+    let fbUser = null; // 로그인한 사용자. 로그인은 선택이라 null이어도 모든 기능이 동작한다
+    let fbAuthUnsub = null;
+    let fbAccountUnsub = null;
 
     function uid(prefix) {
       return prefix + '_' + Math.random().toString(36).slice(2, 9);
@@ -290,6 +295,7 @@
         // 전체 목록은 조회하지 않는다. 이 기기가 아는 여행과 링크로 받은 여행만 하나씩 구독한다.
         state.trips.forEach(t => subscribeTrip(t.id));
         subscribeTrip(pendingJoinId);
+        watchAuth(app);
 
         if (isManualConnect) {
           try { localStorage.setItem(FB_CONFIG_STORAGE_KEY, JSON.stringify(config)); } catch (e) {}
@@ -316,7 +322,10 @@
         if (data && data.id === tripId) {
           state.trips = state.trips.filter(t => t.id !== tripId).concat(data)
             .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-          getTripUi(data).synced = true;
+          if (!doc.metadata.hasPendingWrites) { // 아직 못 올린 여행을 올라간 것으로 치면 나중에 삭제된 줄 알고 지운다
+            getTripUi(data).synced = true;
+            linkTrips([tripId]);
+          }
           if (isJoining) {
             pendingJoinId = '';
             state.activeTripId = tripId;
@@ -334,13 +343,9 @@
           return;
         } else if (getTripUi(local).synced) {
           // 서버에 있던 여행이 사라짐 = 다른 친구가 삭제함
-          unsubscribeTrip(tripId);
-          state.trips = state.trips.filter(t => t.id !== tripId);
+          forgetTrip(tripId);
+          unlinkTrip(tripId);
           delete localUiPrefs[tripId];
-          if (state.activeTripId === tripId) {
-            state.activeTripId = null;
-            state.view = 'home';
-          }
         } else {
           pushTripToCloud(local); // 연결 전에 이 기기에서만 만든 여행
           return;
@@ -375,6 +380,113 @@
       }
     }
 
+    /** 이 기기의 목록에서만 뺀다. 서버의 여행은 그대로다. */
+    function forgetTrip(tripId) {
+      unsubscribeTrip(tripId);
+      state.trips = state.trips.filter(t => t.id !== tripId);
+      if (state.activeTripId === tripId) {
+        state.activeTripId = null;
+        state.view = 'home';
+      }
+    }
+
+    // ==================== 계정 (선택) ====================
+    // users/{uid}.tripIds에 내 여행 id를 저장해, 다른 기기에서 로그인해도 같은 목록이 나오게 한다. mobile/store.ts와 같은 규칙.
+    // state.account.linked = 계정에 저장된 것을 확인한 여행. 여기 있던 것이 계정에서 사라졌을 때만 '다른 기기에서 뺀 여행'으로 본다.
+    function accountRef() {
+      return fbDb.collection('users').doc(fbUser.uid);
+    }
+
+    function linkedTrips() {
+      return fbUser && state.account && state.account.uid === fbUser.uid ? state.account.linked : [];
+    }
+
+    function accountError(err) {
+      console.error('Account sync error:', err);
+      showToast('계정에 여행 목록을 저장하지 못했어요. 이 기기에는 그대로 남아 있어요.');
+    }
+
+    function linkTrips(tripIds) {
+      if (!fbUser) return;
+      const fresh = tripIds.filter(id => !linkedTrips().includes(id));
+      if (!fresh.length) return;
+      accountRef().set({ tripIds: window.firebase.firestore.FieldValue.arrayUnion(...fresh) }, { merge: true }).catch(accountError);
+    }
+
+    function unlinkTrip(tripId) {
+      if (!fbUser) return;
+      if (state.account) state.account.linked = state.account.linked.filter(id => id !== tripId);
+      accountRef().set({ tripIds: window.firebase.firestore.FieldValue.arrayRemove(tripId) }, { merge: true }).catch(accountError);
+    }
+
+    function watchAuth(app) {
+      if (!app.auth || fbAuthUnsub) return;
+      fbAuth = app.auth();
+      fbAuthUnsub = fbAuth.onAuthStateChanged((user) => {
+        if (fbAccountUnsub) fbAccountUnsub();
+        fbAccountUnsub = null;
+        fbUser = user;
+        if (user) watchAccount(user.uid);
+        renderAll(false);
+      });
+    }
+
+    function watchAccount(uid) {
+      let isFirst = true;
+      fbAccountUnsub = accountRef().onSnapshot({ includeMetadataChanges: true }, (doc) => {
+        if (doc.metadata.fromCache || doc.metadata.hasPendingWrites) return; // 서버에서 확인된 목록만 믿는다
+        const saved = (doc.exists && doc.data().tripIds) || [];
+        const removed = linkedTrips().filter(id => !saved.includes(id));
+        state.account = { uid, linked: saved };
+        state.trips.filter(t => removed.includes(t.id) && getTripUi(t).synced).forEach(t => forgetTrip(t.id));
+        if (isFirst) linkTrips(state.trips.filter(t => getTripUi(t).synced && !removed.includes(t.id)).map(t => t.id));
+        isFirst = false;
+        saved.forEach(subscribeTrip);
+        if (removed.length) renderAll(false);
+        else saveLocalState();
+      }, accountError);
+    }
+
+    // 문자 인증(유료) 없이 번호를 아이디로 쓴다. Firebase에는 이메일 모양으로 저장하되 .invalid는 실제로 없는 주소라 메일이 가지 않는다.
+    // mobile/lib.ts의 phoneId · phoneLabel · isEasyPin과 같은 규칙.
+    function phoneId(text) {
+      const digits = String(text || '').replace(/\D/g, '').replace(/^82(?=0?1)0?/, '0');
+      return /^01[016789]\d{7,8}$/.test(digits) ? `${digits}@phone.invalid` : null;
+    }
+
+    function phoneLabel(id) {
+      return String(id || '').split('@')[0].replace(/^(\d{3})(\d{3,4})(\d{4})$/, '$1-$2-$3');
+    }
+
+    function isEasyPin(pin) {
+      return /^(\d)\1{5}$/.test(pin) || '0123456789 9876543210'.includes(pin);
+    }
+
+    const AUTH_ERRORS = {
+      'auth/email-already-in-use': '이미 가입된 번호예요. [로그인]을 골라 주세요.',
+      'auth/invalid-credential': '번호나 숫자 6자리가 맞지 않아요. 처음이면 [처음 가입]을 골라 주세요.',
+      'auth/too-many-requests': '시도가 너무 많았어요. 잠시 뒤 다시 해 주세요.',
+      'auth/network-request-failed': '인터넷 연결을 확인하고 다시 시도해 주세요.'
+    };
+    // SDK와 서버 버전에 따라 같은 뜻의 코드가 다르게 온다
+    ['auth/wrong-password', 'auth/user-not-found', 'auth/invalid-login-credentials'].forEach(code => { AUTH_ERRORS[code] = AUTH_ERRORS['auth/invalid-credential']; });
+
+    function showAuthError(err) {
+      console.error('Auth error:', err);
+      showToast(AUTH_ERRORS[err.code] || '처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+    }
+
+    function logout() {
+      if (!window.confirm('로그아웃할까요?\n계정에 저장된 여행은 이 기기에서 사라지고, 다시 로그인하면 그대로 나와요.')) return;
+      const linked = linkedTrips();
+      state.trips.filter(t => linked.includes(t.id) && getTripUi(t).synced).forEach(t => forgetTrip(t.id));
+      state.account = null;
+      if (fbAccountUnsub) fbAccountUnsub(); // 로그아웃 순간 권한 오류가 뜨지 않게 먼저 끊는다
+      fbAccountUnsub = null;
+      fbAuth.signOut().catch(showAuthError);
+      renderAll(false);
+    }
+
     function unsubscribeTrip(tripId) {
       if (fbTripUnsubs[tripId]) fbTripUnsubs[tripId]();
       delete fbTripUnsubs[tripId];
@@ -398,7 +510,12 @@
       if (!fbConnected || !fbDb || !trip || !trip.id) return;
       try {
         trip.updatedAt = Date.now();
-        fbDb.collection('trips').doc(trip.id).set(trip, { merge: true }).catch(err => {
+        fbDb.collection('trips').doc(trip.id).set(trip, { merge: true }).then(() => {
+          if (!state.trips.some(t => t.id === trip.id)) return;
+          getTripUi(trip).synced = true;
+          linkTrips([trip.id]);
+          saveLocalState();
+        }).catch(err => {
           console.error('Firestore write error:', err);
           showToast('클라우드 저장 중 오류가 발생했어요 (보안 규칙 확인 필요).');
         });
@@ -410,6 +527,7 @@
       if (!fbConnected || !fbDb || !tripId) return;
       try {
         unsubscribeTrip(tripId);
+        unlinkTrip(tripId);
         fbDb.collection('trips').doc(tripId).delete().catch(err => {
           console.error('Firestore delete error:', err);
         });
@@ -622,6 +740,19 @@
     }
 
     // ==================== RENDER HOME VIEW ====================
+    function renderAccountBar() {
+      if (!fbAuth) return '';
+      return `
+        <div class="flex items-center justify-between gap-3 rounded-2xl bg-white border border-slate-200 px-4 py-3">
+          <div class="min-w-0">
+            <p class="text-sm font-bold text-slate-900 truncate">${fbUser ? escapeHtml(phoneLabel(fbUser.email)) : '여행 목록을 내 계정에 저장하세요'}</p>
+            <p class="text-xs text-slate-500 mt-0.5">${fbUser ? '여행 목록이 이 계정에 저장되고 있어요.' : '로그인하면 휴대폰을 바꾸거나 앱을 다시 설치해도 그대로 남아요.'}</p>
+          </div>
+          <button type="button" data-action="${fbUser ? 'logout' : 'open-login'}" class="px-4 py-2.5 rounded-xl text-sm font-bold shrink-0 transition ${fbUser ? 'bg-slate-100 hover:bg-slate-200 text-slate-700' : 'bg-blue-600 hover:bg-blue-700 text-white'}">${fbUser ? '로그아웃' : '로그인'}</button>
+        </div>
+      `;
+    }
+
     function renderHomeView() {
       const q = (state.homeSearch || '').trim().toLowerCase();
       const filteredTrips = state.trips.filter(t =>
@@ -630,6 +761,8 @@
 
       return `
         <main class="max-w-6xl w-full mx-auto px-4 py-6 space-y-6 animate-in">
+          ${renderAccountBar()}
+
           <!-- Main Hero Card -->
           <section class="relative rounded-3xl overflow-hidden bg-gradient-to-br from-slate-900 via-blue-950 to-sky-900 text-white p-6 sm:p-8 shadow-md">
             <div class="absolute inset-0 opacity-25" style="background-image: radial-gradient(circle at 15% 20%, #38bdf8 0%, transparent 45%), radial-gradient(circle at 85% 80%, #f59e0b 0%, transparent 40%);"></div>
@@ -1621,6 +1754,32 @@
       `);
     }
 
+    function openLoginModal() {
+      const inputClass = 'w-full text-base border border-slate-200 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500';
+      const modeClass = 'flex-1 text-center py-2.5 rounded-xl border border-slate-200 text-sm font-bold text-slate-600 cursor-pointer has-[:checked]:border-blue-600 has-[:checked]:bg-blue-50 has-[:checked]:text-blue-700 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-blue-500';
+      openModal(`
+        <div class="p-5">
+          <div class="flex items-center justify-between mb-4">
+            <div>
+              <h3 class="font-bold text-lg text-slate-900">내 계정</h3>
+              <p class="text-xs text-slate-500 mt-0.5">지금 이 기기에 있는 여행도 계정에 함께 저장돼요.</p>
+            </div>
+            <button type="button" data-action="close-modal" aria-label="닫기" class="p-1 text-slate-400 hover:text-slate-700"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <form id="formLogin" class="space-y-3">
+            <div class="flex gap-2">
+              <label class="${modeClass}"><input type="radio" name="loginMode" value="login" checked class="sr-only" />로그인</label>
+              <label class="${modeClass}"><input type="radio" name="loginMode" value="signup" class="sr-only" />처음 가입</label>
+            </div>
+            <input id="inputLoginPhone" type="tel" required autocomplete="username" aria-label="휴대폰 번호" placeholder="휴대폰 번호 (010-0000-0000)" class="${inputClass}" />
+            <input id="inputLoginPin" type="password" required inputmode="numeric" maxlength="6" autocomplete="current-password" aria-label="숫자 6자리" placeholder="숫자 6자리" class="${inputClass}" />
+            <button type="submit" class="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-bold transition">계속하기</button>
+            <p class="text-xs text-slate-500 text-center">숫자 6자리는 잊으면 되찾을 수 없으니 꼭 기억해 주세요.</p>
+          </form>
+        </div>
+      `);
+    }
+
     // 아이폰·아이패드 브라우저에서만 홈 화면 설치를 안내한다. 이미 설치해 연 화면에는 나오지 않는다.
     function renderInstallTip() {
       const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
@@ -1662,7 +1821,7 @@
               </li>
             `).join('')}
           </ol>
-          <p class="text-xs text-slate-500 mt-4">홈 화면 앱은 Safari와 저장 공간이 달라서, 처음 한 번은 여행마다 코드를 붙여넣어야 해요.</p>
+          <p class="text-xs text-slate-500 mt-4">홈 화면 앱은 Safari와 저장 공간이 달라서, 처음 한 번은 여행마다 코드를 붙여넣어야 해요. 로그인해 두었다면 앱에서 같은 계정으로 로그인만 하면 돼요.</p>
         </div>
       `);
     }
@@ -2062,7 +2221,7 @@
         disconnectFirebase();
         closeModal();
       } else if (action === 'copy-firestore-rules') {
-        const rules = `rules_version = '2';\nservice cloud.firestore {\n  match /databases/{database}/documents {\n    match /trips/{tripId} {\n      allow get, create, update, delete: if true;\n    }\n  }\n}`;
+        const rules = `rules_version = '2';\nservice cloud.firestore {\n  match /databases/{database}/documents {\n    match /trips/{tripId} {\n      allow get, create, update, delete: if true;\n    }\n    match /users/{uid} {\n      allow get, create, update: if request.auth != null && request.auth.uid == uid;\n    }\n  }\n}`;
         copyText(rules, 'Firestore 보안 규칙을 복사했어요!');
       } else if (action === 'go-home') {
         state.view = 'home';
@@ -2097,6 +2256,10 @@
         openInviteModal();
       } else if (action === 'open-join') {
         openJoinModal();
+      } else if (action === 'open-login') {
+        openLoginModal();
+      } else if (action === 'logout') {
+        logout();
       } else if (action === 'open-install') {
         openInstallModal();
       } else if (action === 'hide-install') {
@@ -2254,6 +2417,26 @@
 
       if (form.id === 'formJoinTrip') {
         joinTrip(document.getElementById('inputJoinCode').value);
+      } else if (form.id === 'formLogin') {
+        const id = phoneId(document.getElementById('inputLoginPhone').value);
+        const pin = document.getElementById('inputLoginPin').value;
+        const isSignup = form.querySelector('input[name="loginMode"]:checked').value === 'signup';
+        const problem = !id ? '휴대폰 번호를 다시 확인해 주세요.'
+          : !/^\d{6}$/.test(pin) ? '숫자 6자리를 입력해 주세요.'
+          : isSignup && isEasyPin(pin) ? '남이 맞히기 쉬운 숫자예요. 다른 숫자로 정해 주세요.' : '';
+        if (problem) {
+          showToast(problem);
+          return;
+        }
+        const submitBtn = form.querySelector('button[type="submit"]');
+        submitBtn.disabled = true;
+        (isSignup ? fbAuth.createUserWithEmailAndPassword(id, pin) : fbAuth.signInWithEmailAndPassword(id, pin))
+          .then(() => {
+            closeModal();
+            showToast(isSignup ? '가입했어요! 여행 목록을 계정에 저장할게요.' : '로그인했어요! 여행 목록을 불러올게요.');
+          }, showAuthError)
+          .finally(() => { submitBtn.disabled = false; });
+        return;
       } else if (form.id === 'formFirebaseConfig') {
         const raw = document.getElementById('inputFbConfig').value;
         const parsed = parseFirebaseConfigInput(raw);

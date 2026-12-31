@@ -64,6 +64,25 @@ export function dday(startDate: string, now = new Date()) {
 }
 export const period = (t: Trip) => `${t.startDate ? `${t.startDate} ~ ${t.endDate}` : '날짜 미정'} (${t.days - 1}박 ${t.days}일)`;
 
+/** 문자 인증(유료) 없이 번호를 아이디로 쓴다. Firebase에는 이메일 모양으로 저장하되 .invalid는 실제로 없는 주소라 메일이 가지 않는다. 웹과 같은 규칙. */
+export function phoneId(text: string) {
+  const digits = text.replace(/\D/g, '').replace(/^82(?=0?1)0?/, '0');
+  return /^01[016789]\d{7,8}$/.test(digits) ? `${digits}@phone.invalid` : null;
+}
+export const phoneLabel = (id: string) => id.split('@')[0].replace(/^(\d{3})(\d{3,4})(\d{4})$/, '$1-$2-$3');
+export const isEasyPin = (pin: string) => /^(\d)\1{5}$/.test(pin) || '0123456789 9876543210'.includes(pin);
+
+const BAD_LOGIN = '번호나 숫자 6자리가 맞지 않아요. 처음이면 [처음 가입]을 골라 주세요.';
+const AUTH_ERRORS: Record<string, string> = {
+  'auth/email-already-in-use': '이미 가입된 번호예요. [로그인]을 골라 주세요.',
+  'auth/invalid-credential': BAD_LOGIN,
+  'auth/wrong-password': BAD_LOGIN,
+  'auth/user-not-found': BAD_LOGIN,
+  'auth/too-many-requests': '시도가 너무 많았어요. 잠시 뒤 다시 해 주세요.',
+  'auth/network-request-failed': '인터넷 연결을 확인하고 다시 시도해 주세요.',
+};
+export const authMessage = (code?: string) => AUTH_ERRORS[code ?? ''] ?? '처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.';
+
 /** 받은 메시지를 통째로 붙여넣어도 초대 코드만 뽑는다. */
 export const parseInvite = (text: string) => text.match(/trip_[A-Za-z0-9-]+/)?.[0] ?? null;
 const WEB_URL = 'https://jseongeon.github.io/travel-planner/';

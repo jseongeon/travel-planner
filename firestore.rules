@@ -6,5 +6,9 @@ service cloud.firestore {
     match /trips/{tripId} {
       allow get, create, update, delete: if true;
     }
+    // 계정별 여행 목록(tripIds). 목록에 초대 코드가 들어 있으므로 본인만 보고 고친다.
+    match /users/{uid} {
+      allow get, create, update: if request.auth != null && request.auth.uid == uid;
+    }
   }
 }

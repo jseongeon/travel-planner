@@ -1,41 +1,68 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { randomUUID } from 'expo-crypto';
 import { initializeApp } from 'firebase/app';
-import { arrayUnion, deleteDoc, doc, getDocFromServer, getFirestore, onSnapshot, setDoc, updateDoc } from 'firebase/firestore';
+import {
+  type User, createUserWithEmailAndPassword, getAuth, initializeAuth, onAuthStateChanged,
+  signInWithEmailAndPassword, signOut,
+} from 'firebase/auth';
+// @ts-expect-error 앱용 빌드에는 있지만 firebase의 공개 타입에 빠져 있다
+import { getReactNativePersistence } from 'firebase/auth';
+import { arrayRemove, arrayUnion, deleteDoc, doc, getDocFromServer, getFirestore, onSnapshot, setDoc, updateDoc } from 'firebase/firestore';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { type Message, type Trip, newTrip, parseInvite } from './lib';
+import { Platform } from 'react-native';
+import { type Message, type Trip, authMessage, isEasyPin, newTrip, parseInvite, phoneId, phoneLabel } from './lib';
 import { notify } from './ui';
 
 // 공개돼도 되는 값. 접근 제한은 ../firestore.rules가 담당한다.
-const db = getFirestore(initializeApp({
+const app = initializeApp({
   apiKey: 'AIzaSyCrfH67auyX27ff0kmvhNLl1HdFV-LYOpc',
   authDomain: 'travel-fe717.firebaseapp.com',
   projectId: 'travel-fe717',
   storageBucket: 'travel-fe717.firebasestorage.app',
   messagingSenderId: '760560793672',
   appId: '1:760560793672:web:de685e7ba12007f109c07d',
-}));
+});
+const db = getFirestore(app);
+const auth = Platform.OS === 'web' ? getAuth(app) : initializeAuth(app, { persistence: getReactNativePersistence(AsyncStorage) });
 const ref = (id: string) => doc(db, 'trips', id);
+const accountRef = (uid: string) => doc(db, 'users', uid);
 const KEY = 'gachi_app_v1';
 
-/** 이 폰이 아는 여행. me = 여행별로 내가 누구인지, synced = 서버에 저장된 적이 있는 여행. */
-type Local = { trips: Trip[]; me: Record<string, string>; synced: string[] };
-const EMPTY: Local = { trips: [], me: {}, synced: [] };
+/**
+ * 이 폰이 아는 여행. me = 여행별로 내가 누구인지, synced = 서버에 저장된 적이 있는 여행.
+ * account.linked = 계정(users/{uid}.tripIds)에 저장된 것을 확인한 여행. 여기 있던 것이 계정에서 사라졌을 때만 '다른 기기에서 뺀 여행'으로 본다.
+ */
+type Local = { trips: Trip[]; me: Record<string, string>; synced: string[]; account: { uid: string; linked: string[] } | null };
+const EMPTY: Local = { trips: [], me: {}, synced: [], account: null };
+const linkedOf = (s: Local, uid?: string) => (uid && s.account?.uid === uid ? s.account.linked : []);
 
 const fill = (data: object) =>
   ({ members: [], discussions: [], polls: [], ideas: [], itinerary: [], expenses: [], checklist: [], ...data }) as unknown as Trip;
 const without = (s: Local, id: string): Local => {
   const { [id]: _, ...me } = s.me;
-  return { trips: s.trips.filter((t) => t.id !== id), me, synced: s.synced.filter((x) => x !== id) };
+  return { ...s, trips: s.trips.filter((t) => t.id !== id), me, synced: s.synced.filter((x) => x !== id) };
 };
 const failed = (e: unknown) => {
   console.warn(e);
   notify('저장하지 못했어요', '인터넷 연결을 확인하고 다시 시도해 주세요.');
 };
 
+const accountFailed = (e: unknown) => {
+  console.warn(e);
+  notify('계정에 여행 목록을 저장하지 못했어요', '이 폰에는 그대로 남아 있어요. 잠시 뒤 앱을 다시 열어 주세요.');
+};
+/** 성공하면 true. 실패하면 이유를 알리고 false. */
+const tryAuth = (work: Promise<unknown>) => work.then(() => true, (e) => {
+  console.warn(e);
+  notify(authMessage(e?.code));
+  return false;
+});
+
 export function useTrips() {
   const [local, setLocal] = useState<Local>(EMPTY);
   const [ready, setReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null); // 로그인은 선택이라 null이어도 모든 기능이 동작한다
+  const accountSub = useRef<(() => void) | null>(null);
   const subs = useRef<Record<string, () => void>>({});
   const latest = useRef(local);
   latest.current = local;
@@ -60,12 +87,47 @@ export function useTrips() {
 
   const upload = useCallback((trip: Trip) => {
     setDoc(ref(trip.id), trip)
-      .then(() => setLocal((s) => (s.synced.includes(trip.id) ? s : { ...s, synced: [...s.synced, trip.id] })))
+      .then(() => {
+        setLocal((s) => (s.synced.includes(trip.id) ? s : { ...s, synced: [...s.synced, trip.id] }));
+        link([trip.id]);
+      })
       .catch(failed);
   }, []);
 
-  // 전체 목록은 조회하지 않는다. 이 폰이 아는 여행만 하나씩 구독한다.
-  const ids = local.trips.map((t) => t.id).sort().join();
+  const link = useCallback((tripIds: string[]) => {
+    const uid = auth.currentUser?.uid;
+    const fresh = tripIds.filter((id) => !linkedOf(latest.current, uid).includes(id));
+    if (uid && fresh.length) setDoc(accountRef(uid), { tripIds: arrayUnion(...fresh) }, { merge: true }).catch(accountFailed);
+  }, []);
+  const unlink = useCallback((id: string) => {
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
+    setLocal((s) => (s.account ? { ...s, account: { ...s.account, linked: s.account.linked.filter((x) => x !== id) } } : s));
+    setDoc(accountRef(uid), { tripIds: arrayRemove(id) }, { merge: true }).catch(accountFailed);
+  }, []);
+
+  useEffect(() => onAuthStateChanged(auth, setUser), []);
+  // 계정에 저장된 여행 목록과 이 폰의 목록을 맞춘다. ../index.html의 watchAccount와 같은 규칙.
+  const uid = user?.uid;
+  useEffect(() => {
+    if (!ready || !uid) return;
+    let first = true;
+    const stop = onSnapshot(accountRef(uid), { includeMetadataChanges: true }, (snap) => {
+      if (snap.metadata.fromCache || snap.metadata.hasPendingWrites) return; // 서버에서 확인된 목록만 믿는다
+      const saved: string[] = snap.data()?.tripIds ?? [];
+      const { trips, synced } = latest.current;
+      const removed = linkedOf(latest.current, uid).filter((id) => !saved.includes(id) && synced.includes(id));
+      setLocal((s) => ({ ...s, account: { uid, linked: saved } }));
+      removed.forEach(drop);
+      if (first) link(trips.map((t) => t.id).filter((id) => synced.includes(id) && !removed.includes(id) && !saved.includes(id)));
+      first = false;
+    }, accountFailed);
+    accountSub.current = stop;
+    return stop;
+  }, [uid, ready, drop, link]);
+
+  // 전체 목록은 조회하지 않는다. 이 폰과 내 계정이 아는 여행만 하나씩 구독한다.
+  const ids = [...new Set([...local.trips.map((t) => t.id), ...linkedOf(local, uid)])].sort().join();
   useEffect(() => {
     if (!ready || !ids) return;
     for (const id of ids.split(',')) {
@@ -75,13 +137,16 @@ export function useTrips() {
           const trip = fill(snap.data());
           setLocal((s) => ({
             ...s,
-            trips: s.trips.map((t) => (t.id === id ? trip : t)).sort((a, b) => b.updatedAt - a.updatedAt),
+            trips: [...s.trips.filter((t) => t.id !== id), trip].sort((a, b) => b.updatedAt - a.updatedAt),
             synced: snap.metadata.hasPendingWrites || s.synced.includes(id) ? s.synced : [...s.synced, id],
           }));
+          if (!snap.metadata.hasPendingWrites) link([id]);
         } else if (!snap.metadata.fromCache) {
           const mine = latest.current.trips.find((t) => t.id === id);
-          if (latest.current.synced.includes(id)) drop(id); // 친구가 여행을 삭제함
-          else if (mine) upload(mine); // 오프라인에서 만들고 아직 못 올린 여행
+          if (mine && latest.current.synced.includes(id)) { // 친구가 여행을 삭제함
+            drop(id);
+            unlink(id);
+          } else if (mine) upload(mine); // 오프라인에서 만들고 아직 못 올린 여행
         }
       }, (e) => {
         console.warn(e);
@@ -89,12 +154,36 @@ export function useTrips() {
         notify('여행을 불러오지 못했어요', '잠시 뒤 앱을 다시 열어 주세요.');
       });
     }
-  }, [ids, ready, drop, upload]);
+  }, [ids, ready, drop, upload, link, unlink]);
 
   return {
     ready,
     trips: local.trips,
     me: local.me,
+    phone: user?.email ? phoneLabel(user.email) : null,
+    async signIn(mode: string, phone: string, pin: string) {
+      const id = phoneId(phone);
+      const problem = !id ? '휴대폰 번호를 다시 확인해 주세요.'
+        : !/^\d{6}$/.test(pin) ? '숫자 6자리를 입력해 주세요.'
+          : mode === 'signup' && isEasyPin(pin) ? '남이 맞히기 쉬운 숫자예요. 다른 숫자로 정해 주세요.' : '';
+      if (!id || problem) {
+        notify(problem);
+        return false;
+      }
+      return tryAuth(mode === 'signup' ? createUserWithEmailAndPassword(auth, id, pin) : signInWithEmailAndPassword(auth, id, pin));
+    },
+    /** 계정에 저장된 여행만 이 폰에서 치운다. 다시 로그인하면 그대로 나온다. */
+    logout() {
+      const linked = linkedOf(latest.current, uid);
+      const gone = (id: string) => linked.includes(id) && latest.current.synced.includes(id);
+      accountSub.current?.(); // 로그아웃 순간 권한 오류가 뜨지 않게 먼저 끊는다
+      linked.forEach((id) => {
+        subs.current[id]?.();
+        delete subs.current[id];
+      });
+      setLocal((s) => ({ ...s, trips: s.trips.filter((t) => !gone(t.id)), synced: s.synced.filter((id) => !gone(id)), account: null }));
+      signOut(auth).catch(console.warn);
+    },
     setMe: (tripId: string, memberId: string) => setLocal((s) => ({ ...s, me: { ...s.me, [tripId]: memberId } })),
     create(values: Parameters<typeof newTrip>[1]) {
       const trip = newTrip(`trip_${randomUUID()}`, values); // id가 곧 초대 코드라 추측할 수 없어야 한다
@@ -135,9 +224,13 @@ export function useTrips() {
     /** 대화는 동시에 보내는 일이 흔해 덮어쓰지 않고 덧붙인다. */
     say: (trip: Trip, message: Message) =>
       void updateDoc(ref(trip.id), { discussions: arrayUnion(message), updatedAt: Date.now() }).catch(failed),
-    leave: drop,
+    leave(id: string) {
+      drop(id);
+      unlink(id);
+    },
     remove(id: string) {
       drop(id);
+      unlink(id);
       deleteDoc(ref(id)).catch(failed);
     },
   };
