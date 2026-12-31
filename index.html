@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>같이갈래? — 친구들과 실시간 협업 여행 플래너</title>
+  <meta name="apple-mobile-web-app-title" content="같이갈래" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <!-- Firebase Compat SDK (Firestore 실시간 동기화용) -->
@@ -109,6 +111,7 @@
     let fbConnected = false;
     let fbStatusText = '로컬 모드';
     const fbTripUnsubs = {}; // tripId -> 구독 해제 함수
+    let pendingJoinId = ''; // 초대 링크·코드로 받아 화면을 열어 줄 여행
 
     function uid(prefix) {
       return prefix + '_' + Math.random().toString(36).slice(2, 9);
@@ -286,7 +289,7 @@
 
         // 전체 목록은 조회하지 않는다. 이 기기가 아는 여행과 링크로 받은 여행만 하나씩 구독한다.
         state.trips.forEach(t => subscribeTrip(t.id));
-        subscribeTrip(getUrlTripParam());
+        subscribeTrip(pendingJoinId);
 
         if (isManualConnect) {
           try { localStorage.setItem(FB_CONFIG_STORAGE_KEY, JSON.stringify(config)); } catch (e) {}
@@ -306,7 +309,7 @@
     function subscribeTrip(tripId) {
       if (!fbConnected || !fbDb || !/^[\w-]+$/.test(tripId || '') || fbTripUnsubs[tripId]) return;
       fbTripUnsubs[tripId] = fbDb.collection('trips').doc(tripId).onSnapshot((doc) => {
-        const isLinked = tripId === getUrlTripParam() && !state._handledDeepLink;
+        const isJoining = tripId === pendingJoinId;
         const local = state.trips.find(t => t.id === tripId);
         const data = doc.exists ? doc.data() : null;
 
@@ -314,15 +317,20 @@
           state.trips = state.trips.filter(t => t.id !== tripId).concat(data)
             .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
           getTripUi(data).synced = true;
-          if (isLinked) {
+          if (isJoining) {
+            pendingJoinId = '';
             state.activeTripId = tripId;
             state.view = 'trip';
-            state._handledDeepLink = true;
+            closeModal();
           }
         } else if (doc.metadata.fromCache) {
           return; // 오프라인이라 서버에 있는지 아직 모름
         } else if (!local) {
-          if (isLinked) showToast('여행을 찾을 수 없어요. 링크가 맞는지 확인해 주세요.');
+          unsubscribeTrip(tripId);
+          if (isJoining) {
+            pendingJoinId = '';
+            showToast('여행을 찾을 수 없어요. 초대 링크나 코드가 맞는지 확인해 주세요.');
+          }
           return;
         } else if (getTripUi(local).synced) {
           // 서버에 있던 여행이 사라짐 = 다른 친구가 삭제함
@@ -346,6 +354,25 @@
         if (window.lucide) window.lucide.createIcons();
         showToast('Firestore 권한 오류가 발생했어요. 보안 규칙을 확인해 주세요.');
       });
+    }
+
+    // 받은 메시지를 통째로 붙여넣어도 되도록 여행 id만 골라낸다. mobile/lib.ts의 parseInvite와 같은 규칙.
+    function joinTrip(text) {
+      const tripId = (String(text || '').match(/trip_[A-Za-z0-9-]+/) || [])[0];
+      if (!tripId) {
+        showToast('초대 코드를 찾지 못했어요. 받은 메시지를 그대로 붙여넣어 주세요.');
+      } else if (state.trips.some(t => t.id === tripId)) {
+        state.activeTripId = tripId;
+        state.view = 'trip';
+        closeModal();
+        renderAll(false);
+      } else if (!fbConnected) {
+        showToast('지금은 서버에 연결되어 있지 않아 참여할 수 없어요.');
+      } else {
+        pendingJoinId = tripId;
+        showToast('여행을 불러오는 중이에요...');
+        subscribeTrip(tripId);
+      }
     }
 
     function unsubscribeTrip(tripId) {
@@ -622,6 +649,10 @@
                 <button type="button" data-action="open-create-trip" class="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl bg-white text-slate-900 hover:bg-sky-50 font-bold text-sm shadow-lg transition">
                   <i data-lucide="plus-circle" class="w-5 h-5 text-blue-600"></i>
                   <span>새 여행 페이지 만들기</span>
+                </button>
+                <button type="button" data-action="open-join" class="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-2xl bg-white/15 hover:bg-white/25 border border-white/30 text-white font-bold text-sm transition">
+                  <i data-lucide="ticket" class="w-5 h-5"></i>
+                  <span>초대 코드로 참여</span>
                 </button>
                 <p class="text-[11px] text-sky-200/80 text-center">현재 ${state.trips.length}개의 여행 페이지 보관 중</p>
               </div>
@@ -1571,6 +1602,71 @@
       `);
     }
 
+    function openJoinModal() {
+      openModal(`
+        <div class="p-5">
+          <div class="flex items-center justify-between mb-4">
+            <div>
+              <h3 class="font-bold text-lg text-slate-900">초대 코드로 참여</h3>
+              <p class="text-xs text-slate-500 mt-0.5">친구에게 받은 메시지를 통째로 붙여넣어도 돼요.</p>
+            </div>
+            <button type="button" data-action="close-modal" aria-label="닫기" class="p-1 text-slate-400 hover:text-slate-700"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <form id="formJoinTrip" class="space-y-3">
+            <textarea id="inputJoinCode" required rows="4" aria-label="초대 메시지 또는 코드" placeholder="초대 메시지, 링크 또는 trip_으로 시작하는 코드"
+              class="w-full text-base border border-slate-200 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500"></textarea>
+            <button type="submit" class="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold transition">참여하기</button>
+          </form>
+        </div>
+      `);
+    }
+
+    // 아이폰·아이패드 브라우저에서만 홈 화면 설치를 안내한다. 이미 설치해 연 화면에는 나오지 않는다.
+    function renderInstallTip() {
+      const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+      const isInstalled = navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
+      if (!isIos || isInstalled || state.hideInstallTip) return '';
+      return `
+        <div class="max-w-6xl w-full mx-auto px-4 pt-4">
+          <div class="flex items-center gap-1 rounded-2xl bg-blue-50 border border-blue-200 pl-4 pr-1">
+            <button type="button" data-action="open-install" class="flex-1 flex items-center gap-2.5 py-3 text-left text-sm font-bold text-blue-900">
+              <i data-lucide="smartphone" class="w-5 h-5 text-blue-600 shrink-0"></i>
+              <span>아이폰 홈 화면에 앱으로 설치하기</span>
+            </button>
+            <button type="button" data-action="hide-install" aria-label="설치 안내 닫기" class="p-3 text-blue-400 hover:text-blue-700"><i data-lucide="x" class="w-4 h-4"></i></button>
+          </div>
+        </div>
+      `;
+    }
+
+    function openInstallModal() {
+      const trip = state.view === 'trip' ? getActiveTrip() : null;
+      const steps = [
+        '카톡 안에서 열렸다면 먼저 메뉴에서 <b>다른 브라우저(Safari)로 열기</b>를 눌러 주세요.',
+        ...(trip ? [`아래 버튼으로 <b>이 여행의 초대 코드</b>를 복사해 주세요.
+          <button type="button" data-action="copy-invite-link" data-url="${escapeHtml(buildShareUrl(trip))}" data-title="${escapeHtml(trip.title)}" class="mt-2 w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold">초대 코드 복사</button>`] : []),
+        'Safari의 <b>공유 버튼</b>(네모에서 화살표가 올라가는 모양)을 누르고 <b>홈 화면에 추가</b>를 골라 주세요. 공유 버튼이 안 보이면 ··· 메뉴 안에 있어요.',
+        `홈 화면의 <b>같이갈래</b> 아이콘으로 열고 <b>초대 코드로 참여</b>에 ${trip ? '복사한 내용을' : '받은 메시지를'} 붙여넣어 주세요.`
+      ];
+      openModal(`
+        <div class="p-5">
+          <div class="flex items-center justify-between mb-4">
+            <h3 class="font-bold text-lg text-slate-900">아이폰에 앱으로 설치하기</h3>
+            <button type="button" data-action="close-modal" aria-label="닫기" class="p-1 text-slate-400 hover:text-slate-700"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <ol class="space-y-4">
+            ${steps.map((step, i) => `
+              <li class="flex gap-3 text-sm text-slate-700 leading-relaxed">
+                <span class="w-6 h-6 rounded-full bg-blue-100 text-blue-700 text-xs font-bold flex items-center justify-center shrink-0">${i + 1}</span>
+                <div class="flex-1">${step}</div>
+              </li>
+            `).join('')}
+          </ol>
+          <p class="text-xs text-slate-500 mt-4">홈 화면 앱은 Safari와 저장 공간이 달라서, 처음 한 번은 여행마다 코드를 붙여넣어야 해요.</p>
+        </div>
+      `);
+    }
+
     function openShareModal() {
       const trip = getActiveTrip();
       if (!trip) return;
@@ -1904,10 +2000,10 @@
       renderHeader();
       const body = document.getElementById('appBody');
       if (state.view === 'trip' && trip) {
-        body.innerHTML = renderTripDetailView(trip);
+        body.innerHTML = renderInstallTip() + renderTripDetailView(trip);
       } else {
         state.view = 'home';
-        body.innerHTML = renderHomeView();
+        body.innerHTML = renderInstallTip() + renderHomeView();
       }
       if (window.lucide) window.lucide.createIcons();
     }
@@ -1927,7 +2023,7 @@
       if (e.target.id === 'inputHomeSearch') {
         state.homeSearch = e.target.value;
         const body = document.getElementById('appBody');
-        body.innerHTML = renderHomeView();
+        body.innerHTML = renderInstallTip() + renderHomeView();
         const inp = document.getElementById('inputHomeSearch');
         if (inp) {
           inp.focus();
@@ -1999,10 +2095,17 @@
         }
       } else if (action === 'open-invite') {
         openInviteModal();
+      } else if (action === 'open-join') {
+        openJoinModal();
+      } else if (action === 'open-install') {
+        openInstallModal();
+      } else if (action === 'hide-install') {
+        state.hideInstallTip = true;
+        renderAll(false);
       } else if (action === 'open-invite-for-trip') {
         openInviteModal(btn.dataset.id);
       } else if (action === 'copy-invite-link') {
-        copyText(`[같이갈래?] '${btn.dataset.title}' 여행에 초대되었어요!\n참여 링크: ${btn.dataset.url}`, '초대 링크를 복사했어요! 친구들에게 보내보세요.');
+        copyText(`[같이갈래?] '${btn.dataset.title}' 여행에 초대되었어요!\n참여 링크: ${btn.dataset.url}\n\n앱에서는 [초대 코드로 참여]를 누르고 이 메시지를 붙여넣어 주세요.`, '초대 링크를 복사했어요! 친구들에게 보내보세요.');
       } else if (action === 'confirm-delete-trip') {
         openConfirmDeleteTripModal(btn.dataset.id);
       } else if (action === 'delete-trip') {
@@ -2149,7 +2252,9 @@
       const form = e.target;
       e.preventDefault();
 
-      if (form.id === 'formFirebaseConfig') {
+      if (form.id === 'formJoinTrip') {
+        joinTrip(document.getElementById('inputJoinCode').value);
+      } else if (form.id === 'formFirebaseConfig') {
         const raw = document.getElementById('inputFbConfig').value;
         const parsed = parseFirebaseConfigInput(raw);
         if (!parsed) {
@@ -2349,13 +2454,12 @@
 
     // ==================== BOOTSTRAP ====================
     (function bootstrap() {
-      // localStorage에 남은 이전 방문의 처리 표시를 지워야 새 초대 링크가 열린다
-      state._handledDeepLink = false;
       const urlTripId = getUrlTripParam();
       if (urlTripId && state.trips.some(t => t.id === urlTripId)) {
         state.activeTripId = urlTripId;
         state.view = 'trip';
-        state._handledDeepLink = true;
+      } else {
+        pendingJoinId = urlTripId;
       }
       const savedCfg = getSavedFirebaseConfig();
       if (savedCfg) {

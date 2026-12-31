@@ -66,8 +66,9 @@ export const period = (t: Trip) => `${t.startDate ? `${t.startDate} ~ ${t.endDat
 
 /** 받은 메시지를 통째로 붙여넣어도 초대 코드만 뽑는다. */
 export const parseInvite = (text: string) => text.match(/trip_[A-Za-z0-9-]+/)?.[0] ?? null;
+const WEB_URL = 'https://jseongeon.github.io/travel-planner/';
 export const inviteText = (t: Trip) =>
-  `[같이갈래?] '${t.title}' 여행에 초대할게!\n앱에서 [초대 코드로 참여]를 누르고 이 메시지를 붙여넣어 줘.\n\n초대 코드: ${t.id}`;
+  `[같이갈래?] '${t.title}' 여행에 초대할게!\n앱에서 [초대 코드로 참여]를 누르고 이 메시지를 붙여넣어 줘.\n\n초대 코드: ${t.id}\n앱이 없으면: ${WEB_URL}?trip=${t.id}`;
 
 export function summaryText(t: Trip) {
   const lines = [`${t.title} (${t.destination})`, period(t), `참여: ${t.members.map((m) => m.name).join(', ')}`];

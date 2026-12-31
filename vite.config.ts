@@ -13,9 +13,9 @@ export default defineConfig({
         navigateFallback: '/travel-planner/index.html',
       },
       manifest: {
-        name: '여행 플래너',
-        short_name: '여행플래너',
-        description: '계획 세우기부터 여행 중까지 — 오프라인 여행 일정·예산·준비물 플래너',
+        name: '같이갈래',
+        short_name: '같이갈래',
+        description: '친구들과 함께 만드는 여행 토의·일정·정산·준비물 플래너',
         lang: 'ko',
         start_url: '/travel-planner/',
         scope: '/travel-planner/',
