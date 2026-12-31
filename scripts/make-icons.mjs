@@ -1,11 +1,13 @@
-// PWA 아이콘 생성: 외부 의존성 없이 PNG를 직접 인코딩한다.
+// PWA·앱(mobile) 아이콘 생성: 외부 의존성 없이 PNG를 직접 인코딩한다.
 // 디자인: 티일 그라데이션 배경 + 흰 위치핀
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 
-const outDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'icons');
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const outDir = join(root, 'public', 'icons');
+const appDir = join(root, 'mobile', 'assets');
 mkdirSync(outDir, { recursive: true });
 
 // ---------- PNG 인코딩 (8bit RGBA) ----------
@@ -78,7 +80,7 @@ function inTriangle(px, py, [ax, ay], [bx, by], [cx, cy]) {
 }
 
 /** (u, v) ∈ [0,1]² 지점의 RGBA */
-function sample(u, v, cornerR, pinScale) {
+function sample(u, v, cornerR, pinScale, pinOnly) {
   if (!insideRoundedRect(u, v, cornerR)) return [0, 0, 0, 0];
 
   // 배경: 위 #17b3a2 → 아래 #0d6a63
@@ -106,10 +108,10 @@ function sample(u, v, cornerR, pinScale) {
   const inHole = dist2 <= hole * hole;
 
   if ((inHead || inTail) && !inHole) return [255, 255, 255, 255];
-  return [Math.round(r), Math.round(g), Math.round(b), 255];
+  return pinOnly ? [255, 255, 255, 0] : [Math.round(r), Math.round(g), Math.round(b), 255];
 }
 
-function draw(size, { cornerRatio, pinScale }) {
+function draw(size, { cornerRatio, pinScale, pinOnly }) {
   const rgba = Buffer.alloc(size * size * 4);
   const S = 3; // 3x3 슈퍼샘플 안티앨리어싱
   for (let y = 0; y < size; y++) {
@@ -125,6 +127,7 @@ function draw(size, { cornerRatio, pinScale }) {
             (y + (sy + 0.5) / S) / size,
             cornerRatio,
             pinScale,
+            pinOnly,
           );
           r += c[0];
           g += c[1];
@@ -149,10 +152,15 @@ const targets = [
   // maskable: 풀블리드 + 안전영역(중앙 80%) 안에 핀
   { file: 'maskable-512.png', size: 512, cornerRatio: 0, pinScale: 0.72 },
   { file: 'apple-touch-icon.png', size: 180, cornerRatio: 0, pinScale: 0.92 },
+  { dir: appDir, file: 'icon.png', size: 1024, cornerRatio: 0, pinScale: 0.92 },
+  { dir: appDir, file: 'favicon.png', size: 48, cornerRatio: 0.2, pinScale: 1 },
+  // 안드로이드 적응형 아이콘: 배경색은 app.json이 칠하고 핀만 그린다
+  { dir: appDir, file: 'android-icon-foreground.png', size: 512, cornerRatio: 0, pinScale: 0.7, pinOnly: true },
+  { dir: appDir, file: 'android-icon-monochrome.png', size: 432, cornerRatio: 0, pinScale: 0.7, pinOnly: true },
 ];
 
 for (const t of targets) {
   const png = encodePng(t.size, draw(t.size, t));
-  writeFileSync(join(outDir, t.file), png);
+  writeFileSync(join(t.dir ?? outDir, t.file), png);
   console.log(`✓ ${t.file} (${t.size}x${t.size}, ${png.length} bytes)`);
 }
