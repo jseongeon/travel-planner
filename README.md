@@ -58,8 +58,12 @@ npm run check                                   # 타입·계산 로직 점검
 npx expo login                                  # 휴대폰의 Expo Go와 같은 계정
 npx expo start                                  # QR을 휴대폰으로 스캔
 npx eas-cli build -p android --profile preview  # 안드로이드 설치 파일(APK) 링크
+npx eas-cli update --channel preview --environment preview -m "바뀐 점"  # 설치된 앱에 자동 업데이트
 npx testflight                                  # 아이폰 TestFlight (유료 Apple Developer 계정 필요)
 ```
+
+화면·기능(JS) 수정은 `eas update`만 하면 설치된 앱이 열릴 때 받아 갑니다. 이때 `app.json`의 `version`은 그대로 둡니다(같은 버전의 앱만 받음).
+아이콘·네이티브 패키지·`app.json` 설정을 바꿨을 때만 `version`을 올리고 APK를 새로 빌드해 배포합니다.
 
 ## 배포
 
