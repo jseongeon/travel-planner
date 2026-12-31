@@ -133,12 +133,12 @@ export function TripScreen({ trip, store, back }: { trip: Trip; store: Store; ba
 function Composer({ send }: { send: (text: string, tag: string) => void }) {
   const [text, setText] = useState('');
   const [tag, setTag] = useState('기타');
-  const go = () => { if (text.trim()) { send(text.trim(), tag); setText(''); } };
+  const go = () => { if (text.trim()) { send(text.trim(), tag); setText(''); setTag('기타'); } };
   return (
     <View style={{ backgroundColor: '#fff', borderTopWidth: 1, borderColor: C.line, padding: 10, gap: 8 }}>
       <Row style={{ gap: 6, flexWrap: 'wrap' }}>{TAGS.map((t) => <Chip key={t} label={t} on={t === tag} onPress={() => setTag(t)} />)}</Row>
       <Row style={{ gap: 8 }}>
-        <TextInput accessibilityLabel="메시지" value={text} onChangeText={setText} onSubmitEditing={go} submitBehavior="submit" returnKeyType="send" placeholder="가고 싶은 곳, 먹고 싶은 메뉴" placeholderTextColor="#94A3B8" style={[st.input, { flex: 1 }]} />
+        <TextInput accessibilityLabel="메시지" value={text} onChangeText={setText} multiline placeholder="가고 싶은 곳, 먹고 싶은 메뉴" placeholderTextColor="#94A3B8" style={[st.input, { flex: 1, maxHeight: 120 }]} />
         <Btn label="보내기" onPress={go} disabled={!text.trim()} />
       </Row>
     </View>
@@ -253,7 +253,10 @@ function Talk(p: P & { talk: TalkTab; setTalk: (t: TalkTab) => void; goDay: (day
         const who = memberOf(trip, m.memberId);
         return (
           <Card key={m.id} style={m.memberId === me && { backgroundColor: C.soft }}>
-            <Row style={{ gap: 6 }}><T w="700">{who.emoji} {who.name}</T><T s={12} c={C.sub}>#{m.tag} · {m.time}</T></Row>
+            <Row style={{ gap: 6 }}>
+              <T w="700">{who.emoji} {who.name}</T><T s={12} c={C.sub} style={{ flex: 1 }}>#{m.tag} · {m.time}</T>
+              {m.memberId === me && <Icon name="trash-outline" label="내 의견 삭제" size={18} onPress={() => confirm('이 의견을 삭제할까요?', '친구들 화면에서도 사라지고 되돌릴 수 없어요.', '삭제', () => edit((d) => { d.discussions = d.discussions.filter((x) => x.id !== m.id); }))} />}
+            </Row>
             <T s={15}>{m.text}</T>
             <Row style={{ gap: 6, flexWrap: 'wrap' }}>
               {['👍', '❤️', '🔥'].map((e) => (
@@ -262,7 +265,7 @@ function Talk(p: P & { talk: TalkTab; setTalk: (t: TalkTab) => void; goDay: (day
                   if (x) x.reactions = { ...x.reactions, [e]: toggle(x.reactions?.[e], me) };
                 })} />
               ))}
-              {!m.promotedIdeaId && <Chip label="아이디어로" onPress={() => newIdea(m.text.slice(0, 32), TAG_TO_CATEGORY[m.tag], m.id)} />}
+              {!m.promotedIdeaId && <Chip label="아이디어로" onPress={() => newIdea(m.text.replace(/\s+/g, ' ').slice(0, 32), TAG_TO_CATEGORY[m.tag], m.id)} />}
             </Row>
           </Card>
         );
